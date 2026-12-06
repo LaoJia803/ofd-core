@@ -46,7 +46,7 @@ const ofd = await OFD.load(new Uint8Array(fs.readFileSync('a.ofd')));
 const svg = await OFD.renderPageToString(ofd, 0);
 ```
 
-**Runtime requirement**: `DecompressionStream` (Chrome/Edge 80+, Firefox 113+, Safari 16.4+, Node 18+). On Node the engine as a whole needs **Node ≥19** — the inlined `sm-crypto` reads the global `crypto.getRandomValues` at load time — which is what `ofd-core` declares as `engines.node`.
+**Runtime requirement**: ES2020+ browser (`TextDecoder`, `FontFace`) without `DecompressionStream`. On Node the engine as a whole needs **Node ≥19** — the inlined `sm-crypto` reads the global `crypto.getRandomValues` at load time — which is what `ofd-core` declares as `engines.node`.
 
 ### Algorithm verification
 
@@ -63,7 +63,7 @@ SM2 verification uses the `sm-crypto` npm package, bundled into the engine at bu
 
 ### Single-file IIFE, zero dependencies
 
-The artifact is one IIFE with no runtime third-party dependency. XML parsing, SM3 hashing, ASN.1 parsing and the ZIP container reader are all hand-written; Deflate uses the browser-native `DecompressionStream`; SM2 verification uses `sm-crypto`, bundled at build time from a devDependency. Benefits:
+The artifact is one IIFE with no runtime third-party dependency. XML parsing, SM3 hashing, ASN.1 parsing, ZIP container reading, and RFC 1951 Deflate decompression are all hand-written in pure JS; SM2 verification uses `sm-crypto`, bundled at build time from a devDependency. Benefits:
 
 - Small, fast, no dependency conflicts
 - The same code runs in browsers and Node.js (`typeof window` to detect the environment)
@@ -71,7 +71,7 @@ The artifact is one IIFE with no runtime third-party dependency. XML parsing, SM
 
 ### Lazy parsing + caching
 
-`load()` only parses document metadata (OFD.xml / Document.xml), resources, signatures/seals and annotations, and collects the page path list — **page contents are not parsed**. Each page's XML is parsed on first `renderPageToString` via `ensurePageParsed`, cached in the page object's `_parsed` field (templates likewise in `templates[i]._parsed`). This means:
+`load()` only parses document metadata (OFD.xml / Document.xml), resources, signatures/seals and annotations, and collects the page path list — **page contents are not parsed** (and `CompositeGraphicUnit` blocks in resource files are indexed for on-demand parsing). Each page's XML is parsed on first `renderPageToString` via `ensurePageParsed` using a single-pass direct parser without building an intermediate XML AST, cached in the page object's `_parsed` field (templates likewise in `templates[i]._parsed`). This means:
 
 - Large documents (1000+ pages) don't stall during load
 - Only rendered pages consume memory
@@ -178,7 +178,7 @@ Browser:
 <script src="build/ofd/ofd.min.js"></script>
 ```
 
-Node.js (needs `DecompressionStream` plus the global `crypto.getRandomValues`, so **Node ≥19**):
+Node.js (needs global `crypto.getRandomValues`, so **Node ≥19**):
 
 ```js
 const OFD = require('./build/ofd/ofd.js');
@@ -525,7 +525,7 @@ This engine parses untrusted OFD files. The mitigations below are implemented, b
 | Risk | Countermeasure | Location |
 | --- | --- | --- |
 | Decompression bomb | Per-entry uncompressed size capped at **256 MB**, checked once against the declared size and again against the actual result | `core/zip.js` `MAX_UNCOMPRESSED_SIZE` |
-| Memory growth | ZIP entry cache capped at **64 entries** (LRU); SVG page cache 256; abbreviated-path cache 4096; colour cache flushed at 256 | `core/zip.js`, `display/api.js`, `display/svg.js`, `shared/color.js` |
+| Memory growth | ZIP entry cache capped at **128 entries** (LRU); SVG page cache 256; abbreviated-path cache 4096; colour cache flushed at 256 | `core/zip.js`, `display/api.js`, `display/svg.js`, `shared/color.js` |
 | Malicious URLs | `javascript:` / `file:` / `data:` protocols rejected | `display/api.js` `load()` |
 | Malformed XML entities | Character references are range-checked; surrogates and out-of-range code points yield U+FFFD instead of throwing `RangeError` | `core/parser.js` `decodeEntities` |
 | Tag mismatch | A closing tag that doesn't match the stack top raises an explicit error (with tag names and position) rather than silently producing a broken tree | `core/parser.js` `parseXml` |
@@ -743,5 +743,5 @@ That is **not** a pass — it means there wasn't enough data to judge. Common ca
 3. The external font directory is not shipped — create it and point `setFontBase` at it; absence degrades silently
 4. The `ofd` object is an opaque handle — pass it around, don't read its fields
 5. The `_internals` allowlist may change; it exists for `ofd2pdf.js` and the benchmark page
-6. Node.js requires **18+** (`DecompressionStream`)
+6. Node.js requires **19+** (for `crypto.getRandomValues` used by bundled `sm-crypto`)
 7. ZIP64 is not supported and reports so explicitly

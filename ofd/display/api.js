@@ -1,11 +1,12 @@
 import { asn1TimeToMs, oidName } from "../core/asn1.js";
 import { parseOFD } from "../core/document.js";
-import { ensureImageDataUrl } from "../core/image.js";
+import { ensureImageDataUrlSync } from "../core/image.js";
 import { readZip } from "../core/zip.js";
 import {
   builtinFontStack,
   ensureFontLoaded,
   fetchFontIndex,
+  getFontCacheEpoch,
   hasEmbeddedFont,
   localFontAvailable,
   registerEmbeddedFonts,
@@ -14,11 +15,11 @@ import {
 } from "./font.js";
 import {
   collectObjectResources,
-  ensurePageParsed,
-  getTemplateLayers,
-  renderAnnot,
-  renderObject,
-  renderStamp,
+  ensurePageParsedSync,
+  getTemplateLayersSync,
+  renderAnnotSync,
+  renderObjectSync,
+  renderStampSync,
   sealToSvgString,
 } from "./svg.js";
 import { LRUCache } from "../shared/lru.js";
@@ -46,7 +47,7 @@ export async function renderPageToString(ofd, pageIndex, opts) {
   const pgTag = _profiling ? "page-" + pageIndex : "";
   if (_profiling)
     mark("页面 " + (pageIndex + 1) + "：解析页面 XML", pgTag);
-  const page = await ensurePageParsed(ofd, pageIndex);
+  const page = ensurePageParsedSync(ofd, pageIndex);
   const pageBox = page.pageBox || doc.pageBox;
   const pageW = pageBox.w,
     pageH = pageBox.h;
@@ -55,14 +56,14 @@ export async function renderPageToString(ofd, pageIndex, opts) {
   for (const t of page.templates) {
     if (t.zOrder !== "Foreground") {
       const tpl = doc.templateById.get(t.templateId);
-      if (tpl) layers.push(...(await getTemplateLayers(tpl, ofd)));
+      if (tpl) layers.push(...getTemplateLayersSync(tpl, ofd));
     }
   }
   layers.push(...page.layers);
   for (const t of page.templates) {
     if (t.zOrder === "Foreground") {
       const tpl = doc.templateById.get(t.templateId);
-      if (tpl) layers.push(...(await getTemplateLayers(tpl, ofd)));
+      if (tpl) layers.push(...getTemplateLayersSync(tpl, ofd));
     }
   }
   if (_profiling)
@@ -71,7 +72,11 @@ export async function renderPageToString(ofd, pageIndex, opts) {
   // 必须**先**登记内嵌字体，再收集字体名 ——
   // hasEmbeddedFont() 依赖 embeddedFontMap，顺序颠倒会导致全部字体被判为「无内嵌」
   // 而退回系统字体栈（build/font/ 是空目录），字形与 PDF 原稿、WPS 都不一致。
-  registerEmbeddedFonts(doc.res.fonts);
+  const fontEpoch = getFontCacheEpoch();
+  if (doc._fontsEpoch !== fontEpoch) {
+    registerEmbeddedFonts(doc.res.fonts);
+    doc._fontsEpoch = fontEpoch;
+  }
 
   const imgIds = new Set();
   // 收集 **Font ID**（而不是字体名）：同名不同 ID 的内嵌字体必须各自预取，
@@ -94,7 +99,7 @@ export async function renderPageToString(ofd, pageIndex, opts) {
   const prefetchTasks = [];
   for (const id of imgIds) {
     const mm = doc.res.multiMedias[id];
-    if (mm && !mm.dataUrl) prefetchTasks.push(ensureImageDataUrl(mm));
+    if (mm && !mm.dataUrl) ensureImageDataUrlSync(mm);
   }
   // 字体预取：与 mapFontFamily 的优先级保持一致 ——
   // **只要有内嵌字体就必须加载**（内嵌优先于系统字体栈），
@@ -120,25 +125,27 @@ export async function renderPageToString(ofd, pageIndex, opts) {
       prefetchTasks.push(ensureFontLoaded(family, fid));
     }
   }
-  if (needFontIndex) prefetchTasks.push(fetchFontIndex());
+  if (needFontIndex && typeof FontFace !== "undefined" && typeof document !== "undefined")
+    prefetchTasks.push(fetchFontIndex());
   if (prefetchTasks.length) await Promise.allSettled(prefetchTasks);
   if (_profiling) mark("页面 " + (pageIndex + 1) + "：预取", pgTag);
 
   const bodyParts = [
     `<rect x="0" y="0" width="${pageW}" height="${pageH}" fill="#ffffff"/>`,
   ];
-  for (const layer of layers) {
-    for (const obj of layer.objects)
-      bodyParts.push(await renderObject(obj, doc.res));
+  for (let li = 0; li < layers.length; li++) {
+    const objs = layers[li].objects;
+    for (let oi = 0; oi < objs.length; oi++)
+      bodyParts.push(renderObjectSync(objs[oi], doc.res));
   }
   if (doc.stamps && pageId) {
     let stampIdx = 0;
     for (const stamp of doc.stamps) {
       if (stamp.pageRef === pageId) {
         if (stamp.isAnnot) {
-          bodyParts.push(await renderAnnot(stamp, doc.res));
+          bodyParts.push(renderAnnotSync(stamp, doc.res));
         } else {
-          bodyParts.push(await renderStamp(stamp, stampIdx++));
+          bodyParts.push(renderStampSync(stamp, stampIdx++));
         }
       }
     }
@@ -204,7 +211,7 @@ export function getPageCount(ofd) {
 
 export async function getPageDimensions(ofd, pageIndex) {
   if (pageIndex == null) pageIndex = 0;
-  const page = await ensurePageParsed(ofd, pageIndex);
+  const page = ensurePageParsedSync(ofd, pageIndex);
   const box = page.pageBox || ofd.document.pageBox;
   return { width: box.w, height: box.h, unit: "mm" };
 }

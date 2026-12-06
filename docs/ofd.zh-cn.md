@@ -46,7 +46,7 @@ const ofd = await OFD.load(new Uint8Array(fs.readFileSync('a.ofd')));
 const svg = await OFD.renderPageToString(ofd, 0);
 ```
 
-**运行环境**：需要 `DecompressionStream`（Chrome/Edge 80+、Firefox 113+、Safari 16.4+、Node 18+）。Node 侧整包要求是 **Node ≥19** —— 内联的 `sm-crypto` 在加载时读全局 `crypto.getRandomValues`，`ofd-core` 的 `engines.node` 声明的就是这条。
+**运行环境**：现代浏览器（支持 `TextDecoder` / `FontFace`，无需 `DecompressionStream`）。Node 侧整包要求是 **Node ≥19** —— 内联的 `sm-crypto` 在加载时读全局 `crypto.getRandomValues`，`ofd-core` 的 `engines.node` 声明的就是这条。
 
 ### 算法自证
 
@@ -63,7 +63,7 @@ SM2 验签使用 `sm-crypto` npm 包，构建时打进产物（仅 devDependency
 
 ### IIFE 单文件零依赖
 
-产物是一个 IIFE（立即调用函数表达式），运行时不依赖任何第三方库。XML 解析、SM3 哈希、ASN.1 解析、ZIP 容器结构解析均纯手写实现；Deflate 解压使用浏览器原生 `DecompressionStream`；SM2 验签使用 `sm-crypto`，构建时作为 devDependency 打包进来。好处是：
+产物是一个 IIFE（立即调用函数表达式），运行时不依赖任何第三方库。XML 解析、SM3 哈希、ASN.1 解析、ZIP 容器结构解析以及 RFC 1951 Deflate 解压均纯手写实现；SM2 验签使用 `sm-crypto`，构建时作为 devDependency 打包进来。好处是：
 
 - 体积小、加载快、无依赖冲突
 - 同一份代码同时跑在浏览器和 Node.js 中（`typeof window` 判断环境）
@@ -71,7 +71,7 @@ SM2 验签使用 `sm-crypto` npm 包，构建时打进产物（仅 devDependency
 
 ### 懒解析 + 缓存
 
-`load()` 阶段只解析文档元信息（OFD.xml / Document.xml）、资源、签名/印章与注解，收集页面路径列表但**不解析页面内容**。每页的 XML 在首次 `renderPageToString` 时才通过 `ensurePageParsed` 解析，解析结果缓存到页面对象的 `_parsed` 字段（模板同理缓存在 `templates[i]._parsed`）。这样：
+`load()` 阶段只解析文档元信息（OFD.xml / Document.xml）、基础资源、签名/印章与注解，收集页面路径列表但**不解析页面内容**（资源文件中的 `CompositeGraphicUnit` 块同样只建索引、按需懒解析）。每页的 XML 在首次 `renderPageToString` 时才通过 `ensurePageParsed` 以单遍直出方式解析（不构造中间 XML AST），解析结果缓存到页面对象的 `_parsed` 字段（模板同理缓存在 `templates[i]._parsed`）。这样：
 
 - 大文件（千页级）加载阶段不会卡在逐页解析上
 - 只渲染需要的页面，未渲染的页面不占内存
@@ -178,7 +178,7 @@ OFD.verifySignature(ofd, index)
 <script src="build/ofd/ofd.min.js"></script>
 ```
 
-Node.js（需 `DecompressionStream` 与全局 `crypto.getRandomValues`，所以**需 Node ≥19**）：
+Node.js（需全局 `crypto.getRandomValues`，所以**需 Node ≥19**）：
 
 ```js
 const OFD = require('./build/ofd/ofd.js');
@@ -534,7 +534,7 @@ font/                   外部字体投放目录；由 `npm run build` 创建，
 | 风险 | 对策 | 位置 |
 | --- | --- | --- |
 | 解压炸弹 | 单条目解压体积上限 **256 MB**，解压前按声明值拦一次、解压后按实际值再拦一次 | `core/zip.js` `MAX_UNCOMPRESSED_SIZE` |
-| 内存膨胀 | ZIP 条目缓存上限 **64 项**（LRU）；SVG 页面缓存 256 项；简写路径缓存 4096 项 | `core/zip.js`、`display/api.js`、`display/svg.js` |
+| 内存膨胀 | ZIP 条目缓存上限 **128 项**（LRU）；SVG 页面缓存 256 项；简写路径缓存 4096 项 | `core/zip.js`、`display/api.js`、`display/svg.js` |
 | 恶意 URL | 拒绝 `javascript:` / `file:` / `data:` 协议 | `display/api.js` `load()` |
 | 畸形 XML 实体 | 字符引用做码点合法性校验，代理区与超 Unicode 上限的引用返回 U+FFFD，不抛 `RangeError` 中断解析 | `core/parser.js` `decodeEntities` |
 | 标签不匹配 | 闭合标签与栈顶不匹配时抛明确错误（含标签名与位置），而非静默产出错乱结构 | `core/parser.js` `parseXml` |
@@ -699,7 +699,7 @@ translate(obj.boundary) · obj.ctm · translate(-unit.boundary)
 3. 外部字体目录仓库不提供，需自行创建后用 `setFontBase` 指定；缺失时静默降级，不影响渲染
 4. `ofd` 对象是不透明句柄，只当参数传，不要读内部字段
 5. `_internals` 白名单随时可能变化，仅供 `ofd2pdf.js` 与调试页使用
-6. Node.js 需要 **18+**（`DecompressionStream`）
+6. Node.js 需要 **19+**（`sm-crypto` 依赖全局 `crypto.getRandomValues`）
 7. ZIP64 格式暂不支持，遇到会明确报错
 
 ## 常见故障排查

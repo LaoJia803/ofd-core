@@ -2,7 +2,7 @@ import { sm2 } from "sm-crypto";
 import { asn1TimeToMs, extractCertPublicKey, parseSesSignBlocks } from "./asn1.js";
 import { hashBytes } from "./md.js";
 import { oidDotStr } from "./seal.js";
-import { base64ToBytes, digestMatches, readEntry } from "./zip.js";
+import { base64ToBytes, digestMatches, readEntrySync } from "./zip.js";
 import { resolvePath } from "../shared/path.js";
 
 // ==================== 签名验证（签名值 + 摘要 + 有效期） ====================
@@ -51,7 +51,7 @@ async function verifySigValue(ofd, sig) {
     String(sig.signaturePath || "").replace(/^\//, ""),
     sig.signedValuePath,
   );
-  const raw = await readEntry(ofd.zip, svPath);
+  const raw = readEntrySync(ofd.zip, svPath);
   if (!raw) return { state: "unknown", message: "签名值文件缺失" };
   const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
   const blocks = parseSesSignBlocks(bytes);
@@ -105,7 +105,7 @@ export async function verifySignature(ofd, index) {
   const failed = [];
   for (const ref of sig.references) {
     if (!ref.fileRef || !ref.checkValue) continue;
-    const data = await readEntry(ofd.zip, ref.fileRef.replace(/^\//, ""));
+    const data = readEntrySync(ofd.zip, ref.fileRef.replace(/^\//, ""));
     if (!data) {
       failed.push(ref.fileRef + "（文件缺失）");
       continue;

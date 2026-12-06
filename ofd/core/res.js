@@ -1,6 +1,6 @@
 import { parseGradient } from "./page.js";
 import { parseXml } from "./parser.js";
-import { readEntryText } from "./zip.js";
+import { readEntryTextSync } from "./zip.js";
 import { parseColor, parseColorComponents } from "../shared/color.js";
 import { dirOf, resolvePath } from "../shared/path.js";
 import {
@@ -8,6 +8,7 @@ import {
   child,
   children,
   num,
+  stripNs,
   text,
 } from "../shared/xml.js";
 
@@ -20,7 +21,7 @@ export function mergeRes(target, src) {
   Object.assign(target.compositeUnits, src.compositeUnits);
 }
 
-export async function parseRes(resPath, zip, defaultCs) {
+export function parseResFromRoot(root, resPath, zip, defaultCs) {
   const res = {
     fonts: {},
     colorSpaces: {},
@@ -28,14 +29,27 @@ export async function parseRes(resPath, zip, defaultCs) {
     drawParams: {},
     compositeUnits: {},
   };
-  const xmlText = await readEntryText(zip, resPath);
-  if (!xmlText) return res;
-  const root = parseXml(xmlText).documentElement;
+  if (!root) return res;
   const baseLoc = attr(root, "BaseLoc") || "";
   const baseDir = baseLoc ? resolvePath(resPath, baseLoc) : dirOf(resPath);
 
+  // 单次遍历 root.children 查找各资源容器；ColorSpaces 仍需先于 DrawParams 解析
+  let csEl = null,
+    fontsEl = null,
+    mmEl = null,
+    dpEl = null,
+    compEl = null;
+  for (let i = 0; i < root.children.length; i++) {
+    const c = root.children[i];
+    const t = stripNs(c.tag);
+    if (t === "ColorSpaces" && !csEl) csEl = c;
+    else if (t === "Fonts" && !fontsEl) fontsEl = c;
+    else if (t === "MultiMedias" && !mmEl) mmEl = c;
+    else if (t === "DrawParams" && !dpEl) dpEl = c;
+    else if (t === "CompositeGraphicUnits" && !compEl) compEl = c;
+  }
+
   // 先解析颜色空间：后面的 DrawParam / 页面图元都要按它解释通道
-  const csEl = child(root, "ColorSpaces");
   if (csEl)
     for (const c of children(csEl, "ColorSpace")) {
       const palEl = child(c, "Palette");
@@ -48,7 +62,6 @@ export async function parseRes(resPath, zip, defaultCs) {
       };
     }
 
-  const fontsEl = child(root, "Fonts");
   if (fontsEl)
     for (const f of children(fontsEl, "Font")) {
       const fontFileEl = child(f, "FontFile");
@@ -60,7 +73,6 @@ export async function parseRes(resPath, zip, defaultCs) {
         _zip: zip,
       };
     }
-  const mmEl = child(root, "MultiMedias");
   if (mmEl)
     for (const m of children(mmEl, "MultiMedia")) {
       const mf = child(m, "MediaFile");
@@ -72,7 +84,6 @@ export async function parseRes(resPath, zip, defaultCs) {
         _zip: zip,
       };
     }
-  const dpEl = child(root, "DrawParams");
   if (dpEl)
     for (const d of children(dpEl, "DrawParam")) {
       const dp = {
@@ -84,19 +95,97 @@ export async function parseRes(resPath, zip, defaultCs) {
         miterLimit: num(d, "MiterLimit", null),
         dashOffset: num(d, "DashOffset", null),
       };
-      const sc = child(d, "StrokeColor");
+      let sc = null,
+        fc = null;
+      for (let i = 0; i < d.children.length; i++) {
+        const ch = d.children[i];
+        const t = stripNs(ch.tag);
+        if (t === "StrokeColor" && !sc) sc = ch;
+        else if (t === "FillColor" && !fc) fc = ch;
+      }
       if (sc) {
         const g = parseGradient(sc);
         if (g) dp.strokeGradient = g;
         else dp.strokeColor = parseColor(sc, res, defaultCs);
       }
-      const fc = child(d, "FillColor");
       if (fc) {
         const g = parseGradient(fc);
         if (g) dp.fillGradient = g;
         else dp.fillColor = parseColor(fc, res, defaultCs);
       }
-      res.drawParams[attr(d, "ID")] = dp;
+      res.drawParams[dp.id] = dp;
     }
   return res;
+}
+
+// 拆出 <CompositeGraphicUnits> 区间，避免 parseXml 对大体积复合图元区构造整棵 AST
+function splitCompositeSection(xmlText) {
+  if (xmlText.indexOf("CompositeGraphicUnits") < 0) {
+    return { mainXml: xmlText, compSection: null };
+  }
+  const mOpen = /<(?:[A-Za-z0-9_-]+:)?CompositeGraphicUnits(?:\s[^>]*)?>/.exec(
+    xmlText,
+  );
+  if (!mOpen || mOpen[0].endsWith("/>")) {
+    return { mainXml: xmlText, compSection: null };
+  }
+  const openLt = mOpen.index;
+  const openEnd = openLt + mOpen[0].length;
+  const tagSlice = mOpen[0].slice(1, -1).trim();
+  const spaceIdx = tagSlice.search(/\s/);
+  const tagName = spaceIdx >= 0 ? tagSlice.slice(0, spaceIdx) : tagSlice;
+  const closeMarker = "</" + tagName + ">";
+  let closeIdx = xmlText.indexOf(closeMarker, openEnd);
+  let closeEnd;
+  if (closeIdx >= 0) {
+    closeEnd = closeIdx + closeMarker.length;
+  } else {
+    const mClose = /<\/(?:[A-Za-z0-9_-]+:)?CompositeGraphicUnits\s*>/.exec(
+      xmlText.slice(openEnd),
+    );
+    if (!mClose) return { mainXml: xmlText, compSection: null };
+    closeIdx = openEnd + mClose.index;
+    closeEnd = closeIdx + mClose[0].length;
+  }
+  return {
+    mainXml: xmlText.slice(0, openLt) + xmlText.slice(closeEnd),
+    compSection: xmlText.slice(openEnd, closeIdx),
+  };
+}
+
+export async function parseResWithRoot(resPath, zip, defaultCs) {
+  const xmlText = readEntryTextSync(zip, resPath);
+  if (!xmlText) {
+    return {
+      res: {
+        fonts: {},
+        colorSpaces: {},
+        multiMedias: {},
+        drawParams: {},
+        compositeUnits: {},
+      },
+      compSection: null,
+    };
+  }
+  const { mainXml, compSection } = splitCompositeSection(xmlText);
+  const root = parseXml(mainXml).documentElement;
+  return {
+    res: parseResFromRoot(root, resPath, zip, defaultCs),
+    compSection,
+  };
+}
+
+export async function parseRes(resPath, zip, defaultCs) {
+  const xmlText = readEntryTextSync(zip, resPath);
+  if (!xmlText) {
+    return {
+      fonts: {},
+      colorSpaces: {},
+      multiMedias: {},
+      drawParams: {},
+      compositeUnits: {},
+    };
+  }
+  const root = parseXml(xmlText).documentElement;
+  return parseResFromRoot(root, resPath, zip, defaultCs);
 }

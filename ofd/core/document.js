@@ -1,10 +1,10 @@
 import { parseAnnotations } from "./annotation.js";
 import { parseOutline, parseOutlineFromXml } from "./outline.js";
-import { parseCompositeUnits } from "./page.js";
+import { registerLazyCompositeUnits } from "./page.js";
 import { parseXml } from "./parser.js";
-import { mergeRes, parseRes } from "./res.js";
+import { mergeRes, parseResWithRoot } from "./res.js";
 import { parseSignatures } from "./signature.js";
-import { readEntryText } from "./zip.js";
+import { readEntryTextSync } from "./zip.js";
 import { embeddedFontMap, resetFontCaches } from "../display/font.js";
 import { resolvePath } from "../shared/path.js";
 import { _profiling, flushProfile, mark } from "../shared/util.js";
@@ -19,7 +19,7 @@ import {
 // ==================== OFD 文档解析 ====================
 async function parseDocument(zip) {
   mark("解析 OFD.xml", "load");
-  const ofdXmlText = await readEntryText(zip, "OFD.xml");
+  const ofdXmlText = readEntryTextSync(zip, "OFD.xml");
   if (!ofdXmlText) throw new Error("OFD.xml 不存在");
   const ofdRoot = parseXml(ofdXmlText).documentElement;
   const version = attr(ofdRoot, "Version") || "";
@@ -55,7 +55,7 @@ async function parseDocument(zip) {
   const docRootEl = child(docBody, "DocRoot");
   const docPath = resolvePath("OFD.xml", text(docRootEl));
 
-  const docXmlText = await readEntryText(zip, docPath);
+  const docXmlText = readEntryTextSync(zip, docPath);
   if (!docXmlText) throw new Error("Document.xml 不存在: " + docPath);
   const docRoot = parseXml(docXmlText).documentElement;
   mark("解析 Document.xml", "load");
@@ -81,30 +81,26 @@ async function parseDocument(zip) {
   };
   const publicRes = child(common, "PublicRes");
   const documentRes = child(common, "DocumentRes");
-  let pubResPath = null;
-  let docResPath = null;
+  let pubComp = null;
+  let docResComp = null;
   if (publicRes) {
-    pubResPath = resolvePath(docPath, text(publicRes));
-    mergeRes(res, await parseRes(pubResPath, zip, defaultCs));
+    const pubResPath = resolvePath(docPath, text(publicRes));
+    const parsed = await parseResWithRoot(pubResPath, zip, defaultCs);
+    mergeRes(res, parsed.res);
+    pubComp = parsed.compSection;
   }
   if (documentRes) {
-    docResPath = resolvePath(docPath, text(documentRes));
-    mergeRes(res, await parseRes(docResPath, zip, defaultCs));
+    const docResPath = resolvePath(docPath, text(documentRes));
+    const parsed = await parseResWithRoot(docResPath, zip, defaultCs);
+    mergeRes(res, parsed.res);
+    docResComp = parsed.compSection;
   }
-  // CompositeGraphicUnit 里的图元要复用 page.js 的解析函数（已由 import 声明依赖，
-  // 与文件顺序无关），且颜色空间以两份 Res 合并后的结果为准，故等两份 Res 都解析完再收集复合图元。
+  // CompositeGraphicUnit 里的图元依赖两份 Res 合并后的颜色空间；在此基于切片注册按需懒解析 getter，
+  // 既保留 res.compositeUnits[id] 与 Object.keys 语义，又避免加载阶段全量构造 AST。
   const allCompositeUnits = {};
   const parseCtx = { version, res, defaultCs };
-  if (pubResPath)
-    Object.assign(
-      allCompositeUnits,
-      await parseCompositeUnits(pubResPath, zip, parseCtx),
-    );
-  if (docResPath)
-    Object.assign(
-      allCompositeUnits,
-      await parseCompositeUnits(docResPath, zip, parseCtx),
-    );
+  if (pubComp) registerLazyCompositeUnits(pubComp, allCompositeUnits, parseCtx);
+  if (docResComp) registerLazyCompositeUnits(docResComp, allCompositeUnits, parseCtx);
   res.compositeUnits = allCompositeUnits;
   resetFontCaches();
   for (const id in res.fonts) {
@@ -163,7 +159,7 @@ async function parseDocument(zip) {
   } else {
     const outlinePath = resolvePath(docPath, "Document_Structure.xml");
     try {
-      const outlineText = await readEntryText(zip, outlinePath);
+      const outlineText = readEntryTextSync(zip, outlinePath);
       if (outlineText) outlines = parseOutlineFromXml(outlineText, pages);
     } catch (e) {
       console.warn("[OFD] 解析目录大纲失败：" + outlinePath, e);
@@ -195,4 +191,3 @@ async function parseDocument(zip) {
 export async function parseOFD(zip) {
   return parseDocument(zip);
 }
-

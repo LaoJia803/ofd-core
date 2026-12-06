@@ -1,81 +1,80 @@
 // ==================== ASN.1 / 电子印章 ====================
+// 复用模块级 TextDecoder，避免在 TLV / 字节扫描循环内反复构造解码器
+const _utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+const _utf8Decoder = new TextDecoder("utf-8");
+const _asciiDecoder = new TextDecoder("ascii");
+const _latin1Decoder = new TextDecoder("latin1");
+const _utf16beDecoder = new TextDecoder("utf-16be");
+
 export function extractSealPicture(bytes) {
   if (!bytes || bytes.length < 10) return null;
-  const targets = [
-    { type: "ofd", bytes: [0x6f, 0x66, 0x64] }, // "ofd"
-    { type: "png", bytes: [0x70, 0x6e, 0x67] }, // "png"
-  ];
-  for (const target of targets) {
-    for (let i = 0; i < bytes.length - target.bytes.length; i++) {
-      let match = true;
-      for (let j = 0; j < target.bytes.length; j++) {
-        if (bytes[i + j] !== target.bytes[j]) {
-          match = false;
-          break;
-        }
-      }
-      if (!match) continue;
-      let strTagOffset = -1;
-      let strContentStart = -1;
-      let strContentLen = -1;
-      if (
-        i >= 2 &&
-        (bytes[i - 2] === 0x0c || bytes[i - 2] === 0x16) &&
-        bytes[i - 1] === target.bytes.length
-      ) {
-        strTagOffset = i - 2;
-        strContentStart = i;
-        strContentLen = target.bytes.length;
-      }
-      if (
-        strTagOffset < 0 &&
-        i >= 4 &&
-        (bytes[i - 4] === 0x0c || bytes[i - 4] === 0x16) &&
-        bytes[i - 3] === 0x82
-      ) {
-        const len = (bytes[i - 2] << 8) | bytes[i - 1];
-        if (len === target.bytes.length) {
-          strTagOffset = i - 4;
-          strContentStart = i;
-          strContentLen = target.bytes.length;
-        }
-      }
-      if (strTagOffset < 0) continue;
+  let pngCandidate = null;
+  const limit = bytes.length - 3;
+  // 单遍同时扫描 "ofd" (0x6f 0x66 0x64) 与 "png" (0x70 0x6e 0x67)；优先返回 "ofd"
+  for (let i = 0; i < limit; i++) {
+    const b0 = bytes[i];
+    let isOfd = false;
+    if (b0 === 0x6f && bytes[i + 1] === 0x66 && bytes[i + 2] === 0x64) {
+      isOfd = true;
+    } else if (
+      !pngCandidate &&
+      b0 === 0x70 &&
+      bytes[i + 1] === 0x6e &&
+      bytes[i + 2] === 0x67
+    ) {
+      isOfd = false;
+    } else {
+      continue;
+    }
 
-      let octOffset = strContentStart + strContentLen;
-      while (octOffset < bytes.length && bytes[octOffset] !== 0x04)
-        octOffset++;
-      if (octOffset >= bytes.length) continue;
+    let strTagOffset = -1;
+    if (
+      i >= 2 &&
+      (bytes[i - 2] === 0x0c || bytes[i - 2] === 0x16) &&
+      bytes[i - 1] === 3
+    ) {
+      strTagOffset = i - 2;
+    } else if (
+      i >= 4 &&
+      (bytes[i - 4] === 0x0c || bytes[i - 4] === 0x16) &&
+      bytes[i - 3] === 0x82 &&
+      ((bytes[i - 2] << 8) | bytes[i - 1]) === 3
+    ) {
+      strTagOffset = i - 4;
+    }
+    if (strTagOffset < 0) continue;
 
-      octOffset++;
-      let octLen, octHeaderLen;
-      if (bytes[octOffset] < 0x80) {
-        octLen = bytes[octOffset];
-        octHeaderLen = 1;
-      } else {
-        const numBytes = bytes[octOffset] & 0x7f;
-        if (numBytes < 1 || numBytes > 4) continue;
-        octLen = 0;
-        for (let j = 1; j <= numBytes; j++) {
-          octLen = (octLen << 8) | bytes[octOffset + j];
-        }
-        octHeaderLen = 1 + numBytes;
-      }
-      const octDataStart = octOffset + octHeaderLen;
-      if (octDataStart + octLen > bytes.length) continue;
-      const octData = bytes.subarray(octDataStart, octDataStart + octLen);
+    let octOffset = i + 3;
+    while (octOffset < bytes.length && bytes[octOffset] !== 0x04) octOffset++;
+    if (octOffset >= bytes.length) continue;
 
-      if (target.type === "ofd") {
-        if (octData[0] === 0x50 && octData[1] === 0x4b) {
-          return { type: "ofd", data: octData };
-        }
-      } else if (target.type === "png") {
-        if (octData[0] === 0x89 && octData[1] === 0x50) {
-          return { type: "png", data: octData };
-        }
+    octOffset++;
+    let octLen, octHeaderLen;
+    if (bytes[octOffset] < 0x80) {
+      octLen = bytes[octOffset];
+      octHeaderLen = 1;
+    } else {
+      const numBytes = bytes[octOffset] & 0x7f;
+      if (numBytes < 1 || numBytes > 4) continue;
+      octLen = 0;
+      for (let j = 1; j <= numBytes; j++) {
+        octLen = (octLen << 8) | bytes[octOffset + j];
       }
+      octHeaderLen = 1 + numBytes;
+    }
+    const octDataStart = octOffset + octHeaderLen;
+    if (octDataStart + octLen > bytes.length) continue;
+    const octData = bytes.subarray(octDataStart, octDataStart + octLen);
+
+    if (isOfd) {
+      if (octData[0] === 0x50 && octData[1] === 0x4b) {
+        return { type: "ofd", data: octData };
+      }
+    } else if (octData[0] === 0x89 && octData[1] === 0x50) {
+      pngCandidate = { type: "png", data: octData };
     }
   }
+  if (pngCandidate) return pngCandidate;
   return extractSealImageFallback(bytes);
 }
 
@@ -120,7 +119,7 @@ export function extractSealName(bytes) {
   let bestLen = 0;
   for (let i = 0; i < bytes.length - 3; i++) {
     if (bytes[i] !== 0x0c) continue;
-    let lenByte = bytes[i + 1];
+    const lenByte = bytes[i + 1];
     let contentLen, headerLen;
     if (lenByte < 0x80) {
       contentLen = lenByte;
@@ -139,7 +138,7 @@ export function extractSealName(bytes) {
     if (contentStart + contentLen > bytes.length) continue;
     const strBytes = bytes.subarray(contentStart, contentStart + contentLen);
     try {
-      const str = new TextDecoder("utf-8", { fatal: true }).decode(strBytes);
+      const str = _utf8FatalDecoder.decode(strBytes);
       if (/[\u4e00-\u9fff]/.test(str) && str.length > bestLen) {
         bestStr = str;
         bestLen = str.length;
@@ -178,7 +177,15 @@ export function oidDotStr(raw) {
 // DER 字符串/时间节点 → 文本（ascii 解码，失败回退空串）
 export function decodeAscii(n) {
   try {
-    return new TextDecoder("ascii").decode(n.content);
+    return _asciiDecoder.decode(n.content);
+  } catch (e) {
+    return "";
+  }
+}
+
+export function decodeUtf8Bytes(raw) {
+  try {
+    return _utf8Decoder.decode(raw);
   } catch (e) {
     return "";
   }
@@ -186,13 +193,13 @@ export function decodeAscii(n) {
 
 function dirStrAt(bytes, p) {
   const tag = bytes[p];
-  let t = asn1LenAt(bytes, p + 1);
+  const t = asn1LenAt(bytes, p + 1);
   const raw = bytes.subarray(t.next, t.next + t.len);
   try {
-    if (tag === 0x0c) return new TextDecoder("utf-8").decode(raw);
-    if (tag === 0x13) return new TextDecoder("ascii").decode(raw);
-    if (tag === 0x14) return new TextDecoder("latin1").decode(raw);
-    if (tag === 0x1e) return new TextDecoder("utf-16be").decode(raw);
+    if (tag === 0x0c) return _utf8Decoder.decode(raw);
+    if (tag === 0x13) return _asciiDecoder.decode(raw);
+    if (tag === 0x14) return _latin1Decoder.decode(raw);
+    if (tag === 0x1e) return _utf16beDecoder.decode(raw);
   } catch (e) {
     console.warn("[OFD] ASN.1 目录字符串解码失败", e);
   }
@@ -243,7 +250,7 @@ export function certSubjectAttrs(cert) {
       if (cert[r] === 0x30) {
         const a = asn1LenAt(cert, r + 1);
         const aEnd = a.next + a.len;
-        let m = a.next;
+        const m = a.next;
         if (cert[m] === 0x06) {
           const o = asn1LenAt(cert, m + 1);
           const oid = oidDotStr(cert.subarray(o.next, o.next + o.len));
@@ -315,4 +322,3 @@ export function collectCerts(bytes) {
   })(bytes);
   return certs;
 }
-

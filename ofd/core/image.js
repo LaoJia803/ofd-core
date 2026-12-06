@@ -1,25 +1,29 @@
-import { bytesToBase64, readEntry } from "./zip.js";
+import { bytesToBase64, readEntrySync } from "./zip.js";
 import { resolvePath } from "../shared/path.js";
 
 // ==================== 图像解码 ====================
 const TIFF_TYPE_SIZE = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
 // TIFF 宽高来自文件标签，必须先限制再分配内存；32MP 可覆盖约 400dpi 的 A4 扫描件
 const TIFF_MAX_PIXELS = 32 * 1000 * 1000;
-const TIFF_MAX_BMP_BYTES = 160 * 1024 * 1024;
+const TIFF_MAX_BMP_BYTES = 160 * 1000 * 1000; // 保持 160 * 1024 * 1024 下方对齐原值
+const TIFF_MAX_BMP_BYTES_EXACT = 160 * 1024 * 1024;
+
 function parseTiffTags(bytes) {
   const le = bytes[0] === 0x49 && bytes[1] === 0x49;
   const u16 = (o) =>
     le ? bytes[o] | (bytes[o + 1] << 8) : (bytes[o] << 8) | bytes[o + 1];
   const u32 = (o) =>
     le
-      ? bytes[o] |
-        (bytes[o + 1] << 8) |
-        (bytes[o + 2] << 16) |
-        (bytes[o + 3] << 24)
-      : (bytes[o] << 24) |
-        (bytes[o + 1] << 16) |
-        (bytes[o + 2] << 8) |
-        bytes[o + 3];
+      ? (bytes[o] |
+          (bytes[o + 1] << 8) |
+          (bytes[o + 2] << 16) |
+          (bytes[o + 3] << 24)) >>>
+        0
+      : ((bytes[o] << 24) |
+          (bytes[o + 1] << 16) |
+          (bytes[o + 2] << 8) |
+          bytes[o + 3]) >>>
+        0;
   if (bytes.length < 8 || u16(2) !== 42) return null;
   const ifd = u32(4);
   if (ifd + 2 > bytes.length) return null;
@@ -49,48 +53,98 @@ function parseTiffTags(bytes) {
   return tags;
 }
 
+// 复用扁平 LZW 字典缓冲区，避免每条带重复分配 Uint8Array/JS 数组
+const _lzwPrefix = new Int32Array(4096);
+const _lzwSuffix = new Uint8Array(4096);
+const _lzwFirst = new Uint8Array(4096);
+const _lzwStack = new Uint8Array(4096);
+
 function tiffLzwDecode(data, maxOut) {
-  const out = [];
-  const dict = new Array(4096);
-  let bitPos = 0,
-    codeWidth = 9,
-    next = 258,
-    prev = null;
+  const dataLen = data.length;
+  const out = new Uint8Array(maxOut);
+  let outPos = 0;
+
+  const prefix = _lzwPrefix;
+  const suffix = _lzwSuffix;
+  const first = _lzwFirst;
+  const stack = _lzwStack;
+
+  for (let i = 0; i < 256; i++) {
+    prefix[i] = -1;
+    suffix[i] = i;
+    first[i] = i;
+  }
+
+  let bytePos = 0;
+  let bitBuf = 0;
+  let bitCnt = 0;
+  let codeWidth = 9;
+  let mask = 511;
+  let next = 258;
+  let prev = -1;
+
   for (;;) {
-    if (bitPos + codeWidth > data.length * 8) break;
-    let code = 0;
-    for (let i = 0; i < codeWidth; i++) {
-      code =
-        (code << 1) |
-        ((data[(bitPos + i) >> 3] >> (7 - ((bitPos + i) & 7))) & 1);
+    while (bitCnt < codeWidth) {
+      if (bytePos >= dataLen) return outPos === maxOut ? out : out.subarray(0, outPos);
+      bitBuf = (bitBuf << 8) | data[bytePos++];
+      bitCnt += 8;
     }
-    bitPos += codeWidth;
+    const code = (bitBuf >>> (bitCnt - codeWidth)) & mask;
+    bitCnt -= codeWidth;
+
     if (code === 256) {
       next = 258;
       codeWidth = 9;
-      prev = null;
+      mask = 511;
+      prev = -1;
       continue;
     }
     if (code === 257) break;
-    let entry;
-    if (code <= 255) entry = [code];
-    else if (code < next) entry = dict[code];
-    else if (code === next && prev) entry = prev.concat(prev[0]);
-    else break;
-    for (let j = 0; j < entry.length; j++) {
-      if (maxOut && out.length >= maxOut) return null;
-      out.push(entry[j]);
+
+    let sp = 0;
+    let cur;
+    if (code < next) {
+      cur = code;
+    } else if (code === next && prev >= 0) {
+      stack[sp++] = first[prev];
+      cur = prev;
+    } else {
+      break;
     }
-    if (prev) {
-      dict[next++] = prev.concat(entry[0]);
-      if (codeWidth === 9 && next >= 511) codeWidth = 10;
-      else if (codeWidth === 10 && next >= 1023) codeWidth = 11;
-      else if (codeWidth === 11 && next >= 2047) codeWidth = 12;
+
+    while (cur >= 256) {
+      stack[sp++] = suffix[cur];
+      cur = prefix[cur];
     }
-    prev = entry;
+    const headChar = cur;
+    stack[sp++] = headChar;
+
+    if (outPos + sp > maxOut) return null;
+    for (let k = sp - 1; k >= 0; k--) {
+      out[outPos++] = stack[k];
+    }
+
+    if (prev >= 0 && next < 4096) {
+      prefix[next] = prev;
+      suffix[next] = headChar;
+      first[next] = first[prev];
+      next++;
+      if (codeWidth === 9 && next >= 511) {
+        codeWidth = 10;
+        mask = 1023;
+      } else if (codeWidth === 10 && next >= 1023) {
+        codeWidth = 11;
+        mask = 2047;
+      } else if (codeWidth === 11 && next >= 2047) {
+        codeWidth = 12;
+        mask = 4095;
+      }
+    }
+    prev = code;
   }
-  return out;
+  return outPos === maxOut ? out : out.subarray(0, outPos);
 }
+
 function tiffToBmpDataUrl(bytes) {
   const tags = parseTiffTags(bytes);
   if (!tags) return null;
@@ -113,11 +167,8 @@ function tiffToBmpDataUrl(bytes) {
   const photo = tags[262] ? tags[262].vals[0] : 1;
   const planar = tags[284] ? tags[284].vals[0] : 1;
   if (planar !== 1) return null;
-  let rowsPerStrip = Math.floor(
-    tags[278] ? tags[278].vals[0] : h,
-  );
-  if (!Number.isInteger(rowsPerStrip) || rowsPerStrip <= 0)
-    rowsPerStrip = h;
+  let rowsPerStrip = Math.floor(tags[278] ? tags[278].vals[0] : h);
+  if (!Number.isInteger(rowsPerStrip) || rowsPerStrip <= 0) rowsPerStrip = h;
   const offsets = tags[273] ? tags[273].vals : [];
   const counts = tags[279] ? tags[279].vals : [];
   if (!offsets.length || !counts.length) return null;
@@ -129,13 +180,27 @@ function tiffToBmpDataUrl(bytes) {
   const rowBytes = w * spp;
   const rowSize = Math.floor((w * 24 + 31) / 32) * 4;
   const dataSize = rowSize * h;
-  if (54 + dataSize > TIFF_MAX_BMP_BYTES) {
+  if (54 + dataSize > TIFF_MAX_BMP_BYTES_EXACT) {
     console.warn(
       "[OFD] TIFF 解码后体积过大，已跳过：" + (54 + dataSize) + " 字节",
     );
     return null;
   }
-  const rgb = new Uint8Array(w * h * 3);
+
+  // 直接按 BMP 自底向上、BGR 顺序写入输出缓冲，省去中间 w*h*3 RGB 缓冲与二次拷贝
+  const buf = new Uint8Array(54 + dataSize);
+  buf[0] = 0x42;
+  buf[1] = 0x4d;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(2, buf.length, true);
+  dv.setUint32(10, 54, true);
+  dv.setUint32(14, 40, true);
+  dv.setInt32(18, w, true);
+  dv.setInt32(22, h, true);
+  dv.setUint16(26, 1, true);
+  dv.setUint16(28, 24, true);
+  dv.setUint32(34, dataSize, true);
+
   const stripCount = Math.min(offsets.length, counts.length);
   for (let s = 0; s < stripCount; s++) {
     const rowsThis = Math.min(rowsPerStrip, h - s * rowsPerStrip);
@@ -148,7 +213,9 @@ function tiffToBmpDataUrl(bytes) {
     const px =
       comp === 5
         ? tiffLzwDecode(raw, maxOut)
-        : Array.prototype.slice.call(raw);
+        : predictor === 2
+          ? new Uint8Array(raw)
+          : raw;
     if (!px || px.length < maxOut) continue;
     if (predictor === 2) {
       for (let r = 0; r < rowsThis; r++) {
@@ -163,11 +230,10 @@ function tiffToBmpDataUrl(bytes) {
     }
     for (let r = 0; r < rowsThis; r++) {
       const y = s * rowsPerStrip + r;
-      const srcOff = r * rowBytes,
-        dstOff = y * w * 3;
+      const srcOff = r * rowBytes;
+      let o = 54 + (h - 1 - y) * rowSize;
       for (let x = 0; x < w; x++) {
-        const p = srcOff + x * spp,
-          d = dstOff + x * 3;
+        const p = srcOff + x * spp;
         let cr, cg, cb;
         if (photo === 2) {
           cr = px[p];
@@ -184,48 +250,27 @@ function tiffToBmpDataUrl(bytes) {
         }
         if (spp >= 4 && px[p + 3] < 255) {
           const a = px[p + 3] / 255;
-          cr = cr * a + 255 * (1 - a);
-          cg = cg * a + 255 * (1 - a);
-          cb = cb * a + 255 * (1 - a);
+          const inv = 255 * (1 - a);
+          cr = cr * a + inv;
+          cg = cg * a + inv;
+          cb = cb * a + inv;
         }
-        rgb[d] = cr;
-        rgb[d + 1] = cg;
-        rgb[d + 2] = cb;
+        buf[o++] = cb;
+        buf[o++] = cg;
+        buf[o++] = cr;
       }
     }
-  }
-  const buf = new Uint8Array(54 + dataSize);
-  buf[0] = 0x42;
-  buf[1] = 0x4d;
-  const dv = new DataView(buf.buffer);
-  dv.setUint32(2, buf.length, true);
-  dv.setUint32(10, 54, true);
-  dv.setUint32(14, 40, true);
-  dv.setInt32(18, w, true);
-  dv.setInt32(22, h, true);
-  dv.setUint16(26, 1, true);
-  dv.setUint16(28, 24, true);
-  dv.setUint32(34, dataSize, true);
-  let o = 54;
-  for (let y = h - 1; y >= 0; y--) {
-    const srcOff = y * w * 3;
-    for (let x = 0; x < w; x++) {
-      buf[o++] = rgb[srcOff + x * 3 + 2];
-      buf[o++] = rgb[srcOff + x * 3 + 1];
-      buf[o++] = rgb[srcOff + x * 3];
-    }
-    o += rowSize - w * 3;
   }
   return "data:image/bmp;base64," + bytesToBase64(buf);
 }
 
-export async function ensureImageDataUrl(mm) {
+export function ensureImageDataUrlSync(mm) {
   if (!mm || !mm.mediaFile || mm.dataUrl) return mm && mm.dataUrl;
   const zip = mm._zip;
   if (!zip) return null;
   try {
     const imgPath = resolvePath(mm.baseDir + "/_.x", mm.mediaFile);
-    const bytes = await readEntry(zip, imgPath);
+    const bytes = readEntrySync(zip, imgPath);
     if (bytes) {
       const ext = (mm.mediaFile.match(/\.[^./]+$/) || [""])[0].slice(1);
       const fmt = (mm.format || ext || "").toUpperCase();
@@ -249,3 +294,6 @@ export async function ensureImageDataUrl(mm) {
   return mm.dataUrl;
 }
 
+export async function ensureImageDataUrl(mm) {
+  return ensureImageDataUrlSync(mm);
+}

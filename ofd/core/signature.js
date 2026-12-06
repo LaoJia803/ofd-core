@@ -1,8 +1,8 @@
 import {
   extractCertValidity,
-  extractSealAttrs,
+  extractSealAttrsFromTree,
   extractSignatureValue,
-  extractSignerName,
+  extractSignerNameFromCerts,
   parseTlvTree,
 } from "./asn1.js";
 import { hashBytes } from "./md.js";
@@ -15,7 +15,7 @@ import {
   extractSealPicture,
   oidDotStr,
 } from "./seal.js";
-import { bytesToBase64, readEntry, readEntryText } from "./zip.js";
+import { bytesToBase64, readEntrySync, readEntryTextSync } from "./zip.js";
 import { resolvePath } from "../shared/path.js";
 import {
   attr,
@@ -29,7 +29,7 @@ import {
 export async function parseSignatures(signaturesPath, zip) {
   const stamps = [];
   const signatures = [];
-  const sigsXmlText = await readEntryText(zip, signaturesPath);
+  const sigsXmlText = readEntryTextSync(zip, signaturesPath);
   if (!sigsXmlText) return { stamps, signatures };
   const sigsRoot = parseXml(sigsXmlText).documentElement;
 
@@ -37,8 +37,9 @@ export async function parseSignatures(signaturesPath, zip) {
     const sigBaseLoc = attr(sig, "BaseLoc");
     if (!sigBaseLoc) continue;
     const sigPath = resolvePath(signaturesPath, sigBaseLoc);
-    const sigXmlText = await readEntryText(zip, sigPath);
-    if (!sigXmlText) continue;
+    const sigRaw = readEntrySync(zip, sigPath);
+    if (!sigRaw) continue;
+    const sigXmlText = new TextDecoder("utf-8").decode(sigRaw);
     const sigRoot = parseXml(sigXmlText).documentElement;
     const signedInfo = child(sigRoot, "SignedInfo");
 
@@ -73,17 +74,14 @@ export async function parseSignatures(signaturesPath, zip) {
     }
 
     let signatureDigest = "";
-    const sigRaw = await readEntry(zip, sigPath);
-    if (sigRaw) {
-      try {
-        const d = await hashBytes(sigRaw, "SM3");
-        let hex = "";
-        for (let i = 0; i < d.length; i++)
-          hex += ("0" + d[i].toString(16)).slice(-2);
-        signatureDigest = hex;
-      } catch (e) {
-        signatureDigest = "";
-      }
+    try {
+      const d = await hashBytes(sigRaw, "SM3");
+      let hex = "";
+      for (let i = 0; i < d.length; i++)
+        hex += ("0" + d[i].toString(16)).slice(-2);
+      signatureDigest = hex;
+    } catch (e) {
+      signatureDigest = "";
     }
 
     let sealDataUrl = null;
@@ -93,7 +91,7 @@ export async function parseSignatures(signaturesPath, zip) {
       const sealBaseLoc = text(child(sealEl, "BaseLoc"));
       if (sealBaseLoc) {
         const sealPath = resolvePath(sigPath, sealBaseLoc);
-        const sealBytes = await readEntry(zip, sealPath);
+        const sealBytes = readEntrySync(zip, sealPath);
         if (sealBytes) {
           const pic = extractSealPicture(sealBytes);
           if (pic) {
@@ -117,7 +115,7 @@ export async function parseSignatures(signaturesPath, zip) {
     if (signedValue) {
       signedValuePath = text(signedValue);
       if (signedValuePath)
-        svBytes = await readEntry(zip, resolvePath(sigPath, signedValuePath));
+        svBytes = readEntrySync(zip, resolvePath(sigPath, signedValuePath));
     }
 
     if (!sealDataUrl && !sealOfd && svBytes) {
@@ -132,21 +130,32 @@ export async function parseSignatures(signaturesPath, zip) {
         }
       }
     }
+
     let sealName = null;
     let signerName = null;
+    let certs = null;
+    let svTree = null;
     if (svBytes) {
       sealName = extractSealName(svBytes);
-      signerName = extractSignerName(svBytes, sealName);
+      try {
+        certs = collectCerts(svBytes);
+        signerName = extractSignerNameFromCerts(certs, sealName);
+      } catch (e) {
+        certs = [];
+      }
+      if (svBytes.length >= 10) {
+        try {
+          svTree = parseTlvTree(svBytes);
+        } catch (e) {
+          svTree = null;
+        }
+      }
     }
     const signatureValueHex = svBytes ? extractSignatureValue(svBytes) : "";
 
-    // 回退提取签章时间和签名方法：某些 OFD 文件将签章时间存储在 SignedValue 的
-    // CMS SignerInfo 的 OCTET_STRING 中（格式 "YYYYMMDDHHMMSSZ"），
-    // 签名算法以 OID 存储而非 XML SignatureMethod 元素。
-    // 单次解析 + 单次遍历同时查找两者。
-    if ((!signTime || !signatureMethod) && svBytes) {
+    // 回退提取签章时间和签名方法：单次遍历复用的 svTree
+    if ((!signTime || !signatureMethod) && svTree) {
       try {
-        const svTree = parseTlvTree(svBytes);
         const tsRe = /^\d{14}Z$/;
         const signAlgRe =
           /^(1\.2\.156\.10197\.1\.501|1\.2\.840\.113549\.1\.1\.\d+|1\.2\.840\.10045\.4\.3)$/;
@@ -218,11 +227,9 @@ export async function parseSignatures(signaturesPath, zip) {
       }
     }
 
-    const sealAttrs = svBytes ? extractSealAttrs(svBytes) : null;
-    const certValidity = svBytes
-      ? collectCerts(svBytes)
-          .map(extractCertValidity)
-          .filter(Boolean)
+    const sealAttrs = svTree ? extractSealAttrsFromTree(svTree) : null;
+    const certValidity = certs
+      ? certs.map(extractCertValidity).filter(Boolean)
       : [];
 
     signatures.push({
@@ -250,4 +257,3 @@ export async function parseSignatures(signaturesPath, zip) {
   }
   return { stamps, signatures };
 }
-

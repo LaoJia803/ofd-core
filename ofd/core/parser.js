@@ -11,29 +11,51 @@ export function parseXml(str) {
     const lt = str.indexOf("<", i);
     const cur = stack[stack.length - 1];
     if (lt < 0) {
-      cur.text += decodeEntities(str.slice(i));
+      if (stack.length > 1) {
+        const tail = str.slice(i);
+        cur.text += tail.indexOf("&") >= 0 ? decodeEntities(tail) : tail;
+      }
       break;
     }
-    if (lt > i) cur.text += decodeEntities(str.slice(i, lt));
-    if (str[lt + 1] === "!" && str.startsWith("<![CDATA[", lt)) {
-      const end = str.indexOf("]]>", lt + 9);
-      cur.text += str.slice(lt + 9, end < 0 ? n : end);
-      i = end < 0 ? n : end + 3;
-      continue;
+    if (lt > i && stack.length > 1) {
+      const seg = str.slice(i, lt);
+      cur.text += seg.indexOf("&") >= 0 ? decodeEntities(seg) : seg;
     }
-    if (str[lt + 1] === "?" || (str[lt + 1] === "!" && str[lt + 2] !== "[")) {
-      // XML 声明 / 注释 / DOCTYPE：跳到对应结束标记
+    const c1 = str.charCodeAt(lt + 1);
+    if (c1 === 33) {
+      // '!'：CDATA / 注释 / DOCTYPE
+      if (str.startsWith("<![CDATA[", lt)) {
+        const end = str.indexOf("]]>", lt + 9);
+        cur.text += str.slice(lt + 9, end < 0 ? n : end);
+        i = end < 0 ? n : end + 3;
+        continue;
+      }
       const close = str.startsWith("<!--", lt) ? "-->" : ">";
       const end = str.indexOf(close, lt + 2);
       i = end < 0 ? n : end + close.length;
       continue;
     }
-    if (str[lt + 1] === "/") {
-      // 闭合标签：校验与栈顶匹配后弹出
+    if (c1 === 63) {
+      // '?'：XML 声明 / 处理指令
+      const end = str.indexOf(">", lt + 2);
+      i = end < 0 ? n : end + 1;
+      continue;
+    }
+    if (c1 === 47) {
+      // '/'：闭合标签，校验与栈顶匹配后弹出
       const gt = str.indexOf(">", lt);
-      const name = str.slice(lt + 2, gt < 0 ? n : gt).trim();
+      let s = lt + 2;
+      let e = gt < 0 ? n : gt;
+      while (s < e && str.charCodeAt(s) <= 32) s++;
+      while (e > s && str.charCodeAt(e - 1) <= 32) e--;
+      const name = str.slice(s, e);
       const top = stack[stack.length - 1];
-      if (stack.length > 1 && name && stripNs(top.tag) !== stripNs(name)) {
+      if (
+        stack.length > 1 &&
+        name &&
+        top.tag !== name &&
+        stripNs(top.tag) !== stripNs(name)
+      ) {
         throw new Error(
           "XML 解析错误: 标签不匹配 <" +
             top.tag +
@@ -49,9 +71,9 @@ export function parseXml(str) {
       continue;
     }
     // 开始标签
-    const r = parseStartTag(str, lt);
+    const r = parseStartTag(str, lt, n);
     const node = { tag: r.name, attrs: r.attrs, children: [], text: "" };
-    stack[stack.length - 1].children.push(node);
+    cur.children.push(node);
     if (!r.selfClosing) stack.push(node);
     i = r.end;
   }
@@ -60,65 +82,87 @@ export function parseXml(str) {
   return { documentElement: el };
 }
 
-function _isSpace(c) {
-  const cc = c.charCodeAt(0);
-  return cc === 32 || cc === 9 || cc === 10 || cc === 13;
-}
-function _isNameEnd(c) {
-  return c === ">" || c === "/" || _isSpace(c);
-}
-function _isAttrEnd(c) {
-  return c === "=" || c === ">" || c === "/" || _isSpace(c);
-}
-function _isValEnd(c) {
-  return c === ">" || _isSpace(c);
-}
-
-function parseStartTag(str, start) {
-  const n = str.length;
+function parseStartTag(str, start, n) {
   let i = start + 1;
-  let name = "";
-  while (i < n && !_isNameEnd(str[i])) {
-    name += str[i];
+  // 标签名扫描（避免逐字符拼接）：遇 '>'(62)、'/'(47) 或空白(<=32) 结束
+  while (i < n) {
+    const cc = str.charCodeAt(i);
+    if (cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+      break;
     i++;
   }
+  const name = str.slice(start + 1, i);
   const attrs = {};
   let selfClosing = false;
   while (i < n) {
-    while (i < n && _isSpace(str[i])) i++;
+    let cc = str.charCodeAt(i);
+    while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+      i++;
+      if (i >= n) break;
+      cc = str.charCodeAt(i);
+    }
     if (i >= n) break;
-    const ch = str[i];
-    if (ch === ">") {
+    if (cc === 62) {
+      // '>'
       i++;
       break;
     }
-    if (ch === "/") {
+    if (cc === 47) {
+      // '/'
       selfClosing = true;
       i++;
-      if (str[i] === ">") i++;
+      if (i < n && str.charCodeAt(i) === 62) i++;
       break;
     }
-    let an = "";
-    while (i < n && !_isAttrEnd(str[i])) {
-      an += str[i];
+    const anStart = i;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (
+        cc === 61 ||
+        cc === 62 ||
+        cc === 47 ||
+        cc === 32 ||
+        cc === 9 ||
+        cc === 10 ||
+        cc === 13
+      )
+        break;
       i++;
     }
-    while (i < n && _isSpace(str[i])) i++;
-    if (i < n && str[i] === "=") {
+    const an = str.slice(anStart, i);
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
       i++;
-      while (i < n && _isSpace(str[i])) i++;
-      if (i < n && (str[i] === '"' || str[i] === "'")) {
-        const q = str[i];
-        const qe = str.indexOf(q, i + 1);
-        attrs[an] = decodeEntities(str.slice(i + 1, qe < 0 ? n : qe));
-        i = qe < 0 ? n : qe + 1;
-      } else {
-        let v = "";
-        while (i < n && !_isValEnd(str[i])) {
-          v += str[i];
-          i++;
+    }
+    if (i < n && str.charCodeAt(i) === 61) {
+      // '='
+      i++;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      if (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 34 || cc === 39) {
+          // '"' 或 "'"
+          const q = cc === 34 ? '"' : "'";
+          const qe = str.indexOf(q, i + 1);
+          const raw = str.slice(i + 1, qe < 0 ? n : qe);
+          attrs[an] = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+          i = qe < 0 ? n : qe + 1;
+        } else {
+          const vs = i;
+          while (i < n) {
+            cc = str.charCodeAt(i);
+            if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+              break;
+            i++;
+          }
+          const raw = str.slice(vs, i);
+          attrs[an] = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
         }
-        attrs[an] = decodeEntities(v);
       }
     } else if (an) {
       attrs[an] = ""; // 无值属性（布尔属性）
@@ -170,28 +214,39 @@ const _xmlEscapeMap = {
   '"': "&quot;",
   "'": "&apos;",
 };
+const _xmlEscapeRe = /[&<>"']/;
 export function escapeXml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => _xmlEscapeMap[c]);
+  const str = String(s);
+  if (!_xmlEscapeRe.test(str)) return str;
+  return str.replace(/[&<>"']/g, (c) => _xmlEscapeMap[c]);
 }
 
 // DeltaX/DeltaY: "v1 v2 ..." | "g N V ..."（g=重复N次取值V）
 export function expandDelta(str) {
   if (!str) return [];
-  const tokens = str.trim().split(/\s+/);
-  const result = [];
+  const n = str.length;
   let i = 0;
-  while (i < tokens.length) {
-    const t = tokens[i];
-    if (t === "g" || t === "G") {
-      const n = parseInt(tokens[i + 1], 10);
-      const v = parseFloat(tokens[i + 2]);
-      for (let j = 0; j < n; j++) result.push(v);
-      i += 3;
+  const result = [];
+  while (i < n) {
+    while (i < n && str.charCodeAt(i) <= 32) i++;
+    if (i >= n) break;
+    const c = str.charCodeAt(i);
+    if ((c === 103 || c === 71) && (i + 1 >= n || str.charCodeAt(i + 1) <= 32)) {
+      i++;
+      while (i < n && str.charCodeAt(i) <= 32) i++;
+      let s = i;
+      while (i < n && str.charCodeAt(i) > 32) i++;
+      const cnt = parseInt(str.slice(s, i), 10);
+      while (i < n && str.charCodeAt(i) <= 32) i++;
+      s = i;
+      while (i < n && str.charCodeAt(i) > 32) i++;
+      const val = parseFloat(str.slice(s, i));
+      for (let j = 0; j < cnt; j++) result.push(val);
     } else {
-      result.push(parseFloat(t));
-      i += 1;
+      const s = i;
+      while (i < n && str.charCodeAt(i) > 32) i++;
+      result.push(parseFloat(str.slice(s, i)));
     }
   }
   return result;
 }
-

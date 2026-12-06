@@ -9,7 +9,7 @@ const OUT_MIN = path.join(OUT_DIR, "ofd.min.js");
 
 const HEAD = `/*!
  * ofd.js v__OFD_VERSION__ — OFD 纯前端解析与 SVG 渲染引擎
- * 零依赖，ZIP 解压使用浏览器原生 DecompressionStream
+ * 零依赖，内置纯 JS RFC 1951 DEFLATE 解压与单遍 XML 解析
  */
 (function () {
   "use strict";

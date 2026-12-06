@@ -1,6 +1,6 @@
 /*!
  * ofd.js v1.0.1 — OFD 纯前端解析与 SVG 渲染引擎
- * 零依赖，ZIP 解压使用浏览器原生 DecompressionStream
+ * 零依赖，内置纯 JS RFC 1951 DEFLATE 解压与单遍 XML 解析
  */
 (function () {
   "use strict";
@@ -2978,7 +2978,9 @@
   }
   function child(parent, name) {
     if (!parent || !parent.children) return null;
-    for (const c of parent.children) {
+    const ch = parent.children;
+    for (let i = 0; i < ch.length; i++) {
+      const c = ch[i];
       if (stripNs(c.tag) === name) return c;
     }
     return null;
@@ -2986,7 +2988,9 @@
   function children(parent, name) {
     const out = [];
     if (!parent || !parent.children) return out;
-    for (const c of parent.children) {
+    const ch = parent.children;
+    for (let i = 0; i < ch.length; i++) {
+      const c = ch[i];
       if (stripNs(c.tag) === name) out.push(c);
     }
     return out;
@@ -2998,25 +3002,41 @@
     return el && el.attrs[name] != null ? el.attrs[name] : null;
   }
   function num(el, name, dflt) {
-    const v = attr(el, name);
-    if (v === null || v === "") return dflt;
+    const v = el && el.attrs[name];
+    if (v == null || v === "") return dflt;
     const n = parseFloat(v);
     return isFinite(n) ? n : dflt;
   }
   function bool(el, name, dflt) {
-    const v = attr(el, name);
-    if (v === null || v === "") return dflt;
+    const v = el && el.attrs[name];
+    if (v == null || v === "") return dflt;
     return v === "true" || v === "1";
   }
   function parseBox(str) {
     if (!str) return { x: 0, y: 0, w: 0, h: 0 };
-    const p = str.trim().split(/\s+/).map(Number);
-    return { x: p[0] || 0, y: p[1] || 0, w: p[2] || 0, h: p[3] || 0 };
+    const n = str.length;
+    let i = 0;
+    const next = () => {
+      while (i < n && str.charCodeAt(i) <= 32) i++;
+      if (i >= n) return 0;
+      const s = i;
+      while (i < n && str.charCodeAt(i) > 32) i++;
+      return Number(str.slice(s, i)) || 0;
+    };
+    return { x: next(), y: next(), w: next(), h: next() };
   }
   function parseMatrix(str) {
     if (!str) return null;
-    const p = str.trim().split(/\s+/).map(Number);
-    return [p[0] || 0, p[1] || 0, p[2] || 0, p[3] || 0, p[4] || 0, p[5] || 0];
+    const n = str.length;
+    let i = 0;
+    const next = () => {
+      while (i < n && str.charCodeAt(i) <= 32) i++;
+      if (i >= n) return 0;
+      const s = i;
+      while (i < n && str.charCodeAt(i) > 32) i++;
+      return Number(str.slice(s, i)) || 0;
+    };
+    return [next(), next(), next(), next(), next(), next()];
   }
 
   // ofd/core/parser.js
@@ -3029,27 +3049,43 @@
       const lt = str.indexOf("<", i);
       const cur = stack[stack.length - 1];
       if (lt < 0) {
-        cur.text += decodeEntities(str.slice(i));
+        if (stack.length > 1) {
+          const tail = str.slice(i);
+          cur.text += tail.indexOf("&") >= 0 ? decodeEntities(tail) : tail;
+        }
         break;
       }
-      if (lt > i) cur.text += decodeEntities(str.slice(i, lt));
-      if (str[lt + 1] === "!" && str.startsWith("<![CDATA[", lt)) {
-        const end = str.indexOf("]]>", lt + 9);
-        cur.text += str.slice(lt + 9, end < 0 ? n : end);
-        i = end < 0 ? n : end + 3;
-        continue;
+      if (lt > i && stack.length > 1) {
+        const seg = str.slice(i, lt);
+        cur.text += seg.indexOf("&") >= 0 ? decodeEntities(seg) : seg;
       }
-      if (str[lt + 1] === "?" || str[lt + 1] === "!" && str[lt + 2] !== "[") {
+      const c1 = str.charCodeAt(lt + 1);
+      if (c1 === 33) {
+        if (str.startsWith("<![CDATA[", lt)) {
+          const end2 = str.indexOf("]]>", lt + 9);
+          cur.text += str.slice(lt + 9, end2 < 0 ? n : end2);
+          i = end2 < 0 ? n : end2 + 3;
+          continue;
+        }
         const close = str.startsWith("<!--", lt) ? "-->" : ">";
         const end = str.indexOf(close, lt + 2);
         i = end < 0 ? n : end + close.length;
         continue;
       }
-      if (str[lt + 1] === "/") {
+      if (c1 === 63) {
+        const end = str.indexOf(">", lt + 2);
+        i = end < 0 ? n : end + 1;
+        continue;
+      }
+      if (c1 === 47) {
         const gt = str.indexOf(">", lt);
-        const name = str.slice(lt + 2, gt < 0 ? n : gt).trim();
+        let s = lt + 2;
+        let e = gt < 0 ? n : gt;
+        while (s < e && str.charCodeAt(s) <= 32) s++;
+        while (e > s && str.charCodeAt(e - 1) <= 32) e--;
+        const name = str.slice(s, e);
         const top = stack[stack.length - 1];
-        if (stack.length > 1 && name && stripNs(top.tag) !== stripNs(name)) {
+        if (stack.length > 1 && name && top.tag !== name && stripNs(top.tag) !== stripNs(name)) {
           throw new Error(
             "XML 解析错误: 标签不匹配 <" + top.tag + "> 与 </" + name + ">（位置 " + lt + "）"
           );
@@ -3058,9 +3094,9 @@
         i = gt < 0 ? n : gt + 1;
         continue;
       }
-      const r = parseStartTag(str, lt);
+      const r = parseStartTag(str, lt, n);
       const node = { tag: r.name, attrs: r.attrs, children: [], text: "" };
-      stack[stack.length - 1].children.push(node);
+      cur.children.push(node);
       if (!r.selfClosing) stack.push(node);
       i = r.end;
     }
@@ -3068,64 +3104,74 @@
     if (!el) throw new Error("XML 解析错误: 无根元素");
     return { documentElement: el };
   }
-  function _isSpace(c) {
-    const cc = c.charCodeAt(0);
-    return cc === 32 || cc === 9 || cc === 10 || cc === 13;
-  }
-  function _isNameEnd(c) {
-    return c === ">" || c === "/" || _isSpace(c);
-  }
-  function _isAttrEnd(c) {
-    return c === "=" || c === ">" || c === "/" || _isSpace(c);
-  }
-  function _isValEnd(c) {
-    return c === ">" || _isSpace(c);
-  }
-  function parseStartTag(str, start) {
-    const n = str.length;
+  function parseStartTag(str, start, n) {
     let i = start + 1;
-    let name = "";
-    while (i < n && !_isNameEnd(str[i])) {
-      name += str[i];
+    while (i < n) {
+      const cc = str.charCodeAt(i);
+      if (cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+        break;
       i++;
     }
+    const name = str.slice(start + 1, i);
     const attrs = {};
     let selfClosing = false;
     while (i < n) {
-      while (i < n && _isSpace(str[i])) i++;
+      let cc = str.charCodeAt(i);
+      while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+        i++;
+        if (i >= n) break;
+        cc = str.charCodeAt(i);
+      }
       if (i >= n) break;
-      const ch = str[i];
-      if (ch === ">") {
+      if (cc === 62) {
         i++;
         break;
       }
-      if (ch === "/") {
+      if (cc === 47) {
         selfClosing = true;
         i++;
-        if (str[i] === ">") i++;
+        if (i < n && str.charCodeAt(i) === 62) i++;
         break;
       }
-      let an = "";
-      while (i < n && !_isAttrEnd(str[i])) {
-        an += str[i];
+      const anStart = i;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+          break;
         i++;
       }
-      while (i < n && _isSpace(str[i])) i++;
-      if (i < n && str[i] === "=") {
+      const an = str.slice(anStart, i);
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
         i++;
-        while (i < n && _isSpace(str[i])) i++;
-        if (i < n && (str[i] === '"' || str[i] === "'")) {
-          const q = str[i];
-          const qe = str.indexOf(q, i + 1);
-          attrs[an] = decodeEntities(str.slice(i + 1, qe < 0 ? n : qe));
-          i = qe < 0 ? n : qe + 1;
-        } else {
-          let v = "";
-          while (i < n && !_isValEnd(str[i])) {
-            v += str[i];
-            i++;
+      }
+      if (i < n && str.charCodeAt(i) === 61) {
+        i++;
+        while (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+          i++;
+        }
+        if (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc === 34 || cc === 39) {
+            const q = cc === 34 ? '"' : "'";
+            const qe = str.indexOf(q, i + 1);
+            const raw = str.slice(i + 1, qe < 0 ? n : qe);
+            attrs[an] = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+            i = qe < 0 ? n : qe + 1;
+          } else {
+            const vs = i;
+            while (i < n) {
+              cc = str.charCodeAt(i);
+              if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+                break;
+              i++;
+            }
+            const raw = str.slice(vs, i);
+            attrs[an] = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
           }
-          attrs[an] = decodeEntities(v);
         }
       } else if (an) {
         attrs[an] = "";
@@ -3163,24 +3209,36 @@
     '"': "&quot;",
     "'": "&apos;"
   };
+  var _xmlEscapeRe = /[&<>"']/;
   function escapeXml(s) {
-    return String(s).replace(/[&<>"']/g, (c) => _xmlEscapeMap[c]);
+    const str = String(s);
+    if (!_xmlEscapeRe.test(str)) return str;
+    return str.replace(/[&<>"']/g, (c) => _xmlEscapeMap[c]);
   }
   function expandDelta(str) {
     if (!str) return [];
-    const tokens = str.trim().split(/\s+/);
-    const result = [];
+    const n = str.length;
     let i = 0;
-    while (i < tokens.length) {
-      const t = tokens[i];
-      if (t === "g" || t === "G") {
-        const n = parseInt(tokens[i + 1], 10);
-        const v = parseFloat(tokens[i + 2]);
-        for (let j = 0; j < n; j++) result.push(v);
-        i += 3;
+    const result = [];
+    while (i < n) {
+      while (i < n && str.charCodeAt(i) <= 32) i++;
+      if (i >= n) break;
+      const c = str.charCodeAt(i);
+      if ((c === 103 || c === 71) && (i + 1 >= n || str.charCodeAt(i + 1) <= 32)) {
+        i++;
+        while (i < n && str.charCodeAt(i) <= 32) i++;
+        let s = i;
+        while (i < n && str.charCodeAt(i) > 32) i++;
+        const cnt = parseInt(str.slice(s, i), 10);
+        while (i < n && str.charCodeAt(i) <= 32) i++;
+        s = i;
+        while (i < n && str.charCodeAt(i) > 32) i++;
+        const val = parseFloat(str.slice(s, i));
+        for (let j = 0; j < cnt; j++) result.push(val);
       } else {
-        result.push(parseFloat(t));
-        i += 1;
+        const s = i;
+        while (i < n && str.charCodeAt(i) > 32) i++;
+        result.push(parseFloat(str.slice(s, i)));
       }
     }
     return result;
@@ -3216,14 +3274,579 @@
   // ofd/core/zip.js
   var _utf8Decoder = new TextDecoder("utf-8");
   var MAX_UNCOMPRESSED_SIZE = 256 * 1024 * 1024;
-  var ZIP_ENTRY_CACHE_MAX = 64;
+  var ZIP_ENTRY_CACHE_MAX = 128;
+  var LEN_BASE = new Uint16Array([
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    13,
+    15,
+    17,
+    19,
+    23,
+    27,
+    31,
+    35,
+    43,
+    51,
+    59,
+    67,
+    83,
+    99,
+    115,
+    131,
+    163,
+    195,
+    227,
+    258
+  ]);
+  var LEN_EXTRA = new Uint8Array([
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    0
+  ]);
+  var DIST_BASE = new Uint16Array([
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    9,
+    13,
+    17,
+    25,
+    33,
+    49,
+    65,
+    97,
+    129,
+    193,
+    257,
+    385,
+    513,
+    769,
+    1025,
+    1537,
+    2049,
+    3073,
+    4097,
+    6145,
+    8193,
+    12289,
+    16385,
+    24577
+  ]);
+  var DIST_EXTRA = new Uint8Array([
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    7,
+    7,
+    8,
+    8,
+    9,
+    9,
+    10,
+    10,
+    11,
+    11,
+    12,
+    12,
+    13,
+    13
+  ]);
+  var CL_ORDER = new Uint8Array([
+    16,
+    17,
+    18,
+    0,
+    8,
+    7,
+    9,
+    6,
+    10,
+    5,
+    11,
+    4,
+    12,
+    3,
+    13,
+    2,
+    14,
+    1,
+    15
+  ]);
+  var ROOT_BITS = 10;
+  var ROOT_SIZE = 1 << ROOT_BITS;
+  var ROOT_MASK = ROOT_SIZE - 1;
+  var BIT_REV8 = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    let v = i, r = 0;
+    for (let b = 0; b < 8; b++) {
+      r = r << 1 | v & 1;
+      v >>>= 1;
+    }
+    BIT_REV8[i] = r;
+  }
+  function bitRev16(v, bits) {
+    return (BIT_REV8[v & 255] << 8 | BIT_REV8[v >>> 8 & 255]) >>> 16 - bits;
+  }
+  function buildHuffTable(lengths, numSyms, tableBuf) {
+    const counts = new Int32Array(16);
+    let maxLen = 0;
+    for (let i = 0; i < numSyms; i++) {
+      const l = lengths[i];
+      if (l) {
+        counts[l]++;
+        if (l > maxLen) maxLen = l;
+      }
+    }
+    if (maxLen === 0) return null;
+    const offsets = new Int32Array(16);
+    let code = 0;
+    for (let bits = 1; bits <= 15; bits++) {
+      code = code + counts[bits - 1] << 1;
+      offsets[bits] = code;
+    }
+    const rootSubBits = new Uint8Array(ROOT_SIZE);
+    const symCodes = new Uint16Array(numSyms);
+    for (let sym = 0; sym < numSyms; sym++) {
+      const len = lengths[sym];
+      if (!len) continue;
+      const c = offsets[len]++;
+      const rev = bitRev16(c, len);
+      symCodes[sym] = rev;
+      if (len > ROOT_BITS) {
+        const rIdx = rev & ROOT_MASK;
+        const sb = len - ROOT_BITS;
+        if (sb > rootSubBits[rIdx]) rootSubBits[rIdx] = sb;
+      }
+    }
+    let totalSize = ROOT_SIZE;
+    for (let i = 0; i < ROOT_SIZE; i++) {
+      if (rootSubBits[i]) totalSize += 1 << rootSubBits[i];
+    }
+    const table = tableBuf && tableBuf.length >= totalSize ? tableBuf : new Int32Array(totalSize);
+    table.fill(0, 0, totalSize);
+    let nextSub = ROOT_SIZE;
+    for (let i = 0; i < ROOT_SIZE; i++) {
+      const sb = rootSubBits[i];
+      if (sb) {
+        table[i] = -(nextSub << 4 | sb);
+        nextSub += 1 << sb;
+      }
+    }
+    for (let sym = 0; sym < numSyms; sym++) {
+      const len = lengths[sym];
+      if (!len) continue;
+      const rev = symCodes[sym];
+      if (len <= ROOT_BITS) {
+        const val = len << 16 | sym;
+        const step = 1 << len;
+        for (let idx = rev; idx < ROOT_SIZE; idx += step) {
+          table[idx] = val;
+        }
+      } else {
+        const rIdx = rev & ROOT_MASK;
+        const rEntry = table[rIdx];
+        const subOff = -rEntry >>> 4;
+        const subBits = -rEntry & 15;
+        const subLen = len - ROOT_BITS;
+        const val = subLen << 16 | sym;
+        const subSize = 1 << subBits;
+        const step = 1 << subLen;
+        for (let idx = rev >>> ROOT_BITS; idx < subSize; idx += step) {
+          table[subOff + idx] = val;
+        }
+      }
+    }
+    return table;
+  }
+  var FIXED_LIT_LEN = new Uint8Array(288);
+  for (let i = 0; i <= 143; i++) FIXED_LIT_LEN[i] = 8;
+  for (let i = 144; i <= 255; i++) FIXED_LIT_LEN[i] = 9;
+  for (let i = 256; i <= 279; i++) FIXED_LIT_LEN[i] = 7;
+  for (let i = 280; i <= 287; i++) FIXED_LIT_LEN[i] = 8;
+  var FIXED_LIT_TABLE = buildHuffTable(FIXED_LIT_LEN, 288, null);
+  var FIXED_DIST_LEN = new Uint8Array(32).fill(5);
+  var FIXED_DIST_TABLE = buildHuffTable(FIXED_DIST_LEN, 32, null);
+  var _dynLitBuf = new Int32Array(4096);
+  var _dynDistBuf = new Int32Array(2048);
+  var _dynClBuf = new Int32Array(1024);
+  var _codeLensBuf = new Uint8Array(288 + 32);
+  var _clLensBuf = new Uint8Array(19);
+  function inflateRaw(src, expectedSize) {
+    const srcLen = src.length;
+    let initCap = expectedSize > 0 && expectedSize <= MAX_UNCOMPRESSED_SIZE ? expectedSize : Math.min(MAX_UNCOMPRESSED_SIZE, Math.max(256, srcLen * 4));
+    let out = new Uint8Array(initCap);
+    let outPos = 0;
+    let pos = 0;
+    let bitBuf = 0;
+    let bitCnt = 0;
+    function ensureOut(add) {
+      const need = outPos + add;
+      if (need <= out.length) return;
+      if (need > MAX_UNCOMPRESSED_SIZE) {
+        throw new Error(
+          "ZIP 条目解压后体积超过上限（" + need + " 字节），已中止以防解压炸弹"
+        );
+      }
+      let newCap = out.length * 2;
+      while (newCap < need) newCap *= 2;
+      if (newCap > MAX_UNCOMPRESSED_SIZE) newCap = MAX_UNCOMPRESSED_SIZE;
+      const grown = new Uint8Array(newCap);
+      grown.set(out.subarray(0, outPos));
+      out = grown;
+    }
+    let bfinal = 0;
+    do {
+      if (bitCnt < 3) {
+        while (bitCnt <= 16 && pos < srcLen) {
+          bitBuf |= src[pos++] << bitCnt;
+          bitCnt += 8;
+        }
+        if (bitCnt < 3) throw new Error("DEFLATE 流意外结束");
+      }
+      bfinal = bitBuf & 1;
+      const btype = bitBuf >>> 1 & 3;
+      bitBuf >>>= 3;
+      bitCnt -= 3;
+      if (btype === 0) {
+        const skip = bitCnt & 7;
+        bitBuf >>>= skip;
+        bitCnt -= skip;
+        pos -= bitCnt >> 3;
+        bitBuf = 0;
+        bitCnt = 0;
+        if (pos + 4 > srcLen) throw new Error("DEFLATE 非压缩块头部截断");
+        const len = src[pos] | src[pos + 1] << 8;
+        const nlen = src[pos + 2] | src[pos + 3] << 8;
+        pos += 4;
+        if ((len ^ 65535) !== nlen) throw new Error("DEFLATE 非压缩块校验失败");
+        if (pos + len > srcLen) throw new Error("DEFLATE 非压缩块数据截断");
+        ensureOut(len);
+        out.set(src.subarray(pos, pos + len), outPos);
+        pos += len;
+        outPos += len;
+        continue;
+      }
+      if (btype === 3) throw new Error("无效的 DEFLATE 块类型: 3");
+      let litTable, distTable;
+      if (btype === 1) {
+        litTable = FIXED_LIT_TABLE;
+        distTable = FIXED_DIST_TABLE;
+      } else {
+        while (bitCnt <= 16 && pos < srcLen) {
+          bitBuf |= src[pos++] << bitCnt;
+          bitCnt += 8;
+        }
+        if (bitCnt < 14) throw new Error("DEFLATE 动态表头截断");
+        const hlit = (bitBuf & 31) + 257;
+        const hdist = (bitBuf >>> 5 & 31) + 1;
+        const hclen = (bitBuf >>> 10 & 15) + 4;
+        bitBuf >>>= 14;
+        bitCnt -= 14;
+        const clLens = _clLensBuf;
+        clLens.fill(0);
+        for (let i = 0; i < hclen; i++) {
+          if (bitCnt < 3) {
+            while (bitCnt <= 16 && pos < srcLen) {
+              bitBuf |= src[pos++] << bitCnt;
+              bitCnt += 8;
+            }
+            if (bitCnt < 3) throw new Error("DEFLATE 码长表截断");
+          }
+          clLens[CL_ORDER[i]] = bitBuf & 7;
+          bitBuf >>>= 3;
+          bitCnt -= 3;
+        }
+        const clTable = buildHuffTable(clLens, 19, _dynClBuf);
+        if (!clTable) throw new Error("DEFLATE 码长霍夫曼表无效");
+        const totalCodes = hlit + hdist;
+        const codeLens = _codeLensBuf;
+        let ci = 0;
+        while (ci < totalCodes) {
+          if (bitCnt < 15) {
+            while (bitCnt <= 16 && pos < srcLen) {
+              bitBuf |= src[pos++] << bitCnt;
+              bitCnt += 8;
+            }
+          }
+          const e = clTable[bitBuf & ROOT_MASK];
+          let sym;
+          if (e >= 0) {
+            const l = e >>> 16;
+            if (l === 0 || l > bitCnt) throw new Error("DEFLATE 码长解码失败");
+            bitBuf >>>= l;
+            bitCnt -= l;
+            sym = e & 65535;
+          } else {
+            if (bitCnt <= ROOT_BITS) throw new Error("DEFLATE 码长解码失败");
+            const subOff = -e >>> 4;
+            const subMask = (1 << (-e & 15)) - 1;
+            const e2 = clTable[subOff + (bitBuf >>> ROOT_BITS & subMask)];
+            const l2 = e2 >>> 16;
+            const tl = ROOT_BITS + l2;
+            if (l2 === 0 || tl > bitCnt) throw new Error("DEFLATE 码长解码失败");
+            bitBuf >>>= tl;
+            bitCnt -= tl;
+            sym = e2 & 65535;
+          }
+          if (sym < 16) {
+            codeLens[ci++] = sym;
+          } else {
+            let rep = 0;
+            let val = 0;
+            if (sym === 16) {
+              if (bitCnt < 2) {
+                while (bitCnt <= 16 && pos < srcLen) {
+                  bitBuf |= src[pos++] << bitCnt;
+                  bitCnt += 8;
+                }
+              }
+              if (ci === 0 || bitCnt < 2) throw new Error("DEFLATE 码长重复无效");
+              rep = 3 + (bitBuf & 3);
+              val = codeLens[ci - 1];
+              bitBuf >>>= 2;
+              bitCnt -= 2;
+            } else if (sym === 17) {
+              if (bitCnt < 3) {
+                while (bitCnt <= 16 && pos < srcLen) {
+                  bitBuf |= src[pos++] << bitCnt;
+                  bitCnt += 8;
+                }
+              }
+              if (bitCnt < 3) throw new Error("DEFLATE 码长重复截断");
+              rep = 3 + (bitBuf & 7);
+              bitBuf >>>= 3;
+              bitCnt -= 3;
+            } else {
+              if (bitCnt < 7) {
+                while (bitCnt <= 16 && pos < srcLen) {
+                  bitBuf |= src[pos++] << bitCnt;
+                  bitCnt += 8;
+                }
+              }
+              if (bitCnt < 7) throw new Error("DEFLATE 码长重复截断");
+              rep = 11 + (bitBuf & 127);
+              bitBuf >>>= 7;
+              bitCnt -= 7;
+            }
+            if (ci + rep > totalCodes) throw new Error("DEFLATE 码长溢出");
+            while (rep--) codeLens[ci++] = val;
+          }
+        }
+        litTable = buildHuffTable(codeLens, hlit, _dynLitBuf);
+        if (!litTable) throw new Error("DEFLATE 字面量霍夫曼表无效");
+        distTable = buildHuffTable(
+          codeLens.subarray(hlit, totalCodes),
+          hdist,
+          _dynDistBuf
+        );
+      }
+      for (; ; ) {
+        if (bitCnt < 15) {
+          if (pos + 2 <= srcLen) {
+            bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+            pos += 2;
+            bitCnt += 16;
+          } else {
+            while (bitCnt <= 16 && pos < srcLen) {
+              bitBuf |= src[pos++] << bitCnt;
+              bitCnt += 8;
+            }
+          }
+        }
+        const e = litTable[bitBuf & ROOT_MASK];
+        let sym;
+        if (e >= 0) {
+          const l = e >>> 16;
+          if (l === 0 || l > bitCnt) throw new Error("DEFLATE 数据损坏");
+          bitBuf >>>= l;
+          bitCnt -= l;
+          sym = e & 65535;
+        } else {
+          if (bitCnt <= ROOT_BITS) throw new Error("DEFLATE 数据损坏");
+          const subOff = -e >>> 4;
+          const subMask = (1 << (-e & 15)) - 1;
+          const e2 = litTable[subOff + (bitBuf >>> ROOT_BITS & subMask)];
+          const l2 = e2 >>> 16;
+          const tl = ROOT_BITS + l2;
+          if (l2 === 0 || tl > bitCnt) throw new Error("DEFLATE 数据损坏");
+          bitBuf >>>= tl;
+          bitCnt -= tl;
+          sym = e2 & 65535;
+        }
+        if (sym < 256) {
+          if (outPos >= out.length) ensureOut(1);
+          out[outPos++] = sym;
+          continue;
+        }
+        if (sym === 256) break;
+        const li = sym - 257;
+        if (li >= 29) throw new Error("无效的 DEFLATE 长度码");
+        let len = LEN_BASE[li];
+        const lex = LEN_EXTRA[li];
+        if (lex) {
+          if (bitCnt < lex) {
+            while (bitCnt <= 16 && pos < srcLen) {
+              bitBuf |= src[pos++] << bitCnt;
+              bitCnt += 8;
+            }
+            if (bitCnt < lex) throw new Error("DEFLATE 长度扩展位截断");
+          }
+          len += bitBuf & (1 << lex) - 1;
+          bitBuf >>>= lex;
+          bitCnt -= lex;
+        }
+        if (!distTable) throw new Error("DEFLATE 缺少距离霍夫曼表");
+        if (bitCnt < 15) {
+          if (pos + 2 <= srcLen) {
+            bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+            pos += 2;
+            bitCnt += 16;
+          } else {
+            while (bitCnt <= 16 && pos < srcLen) {
+              bitBuf |= src[pos++] << bitCnt;
+              bitCnt += 8;
+            }
+          }
+        }
+        const de = distTable[bitBuf & ROOT_MASK];
+        let dsym;
+        if (de >= 0) {
+          const dl = de >>> 16;
+          if (dl === 0 || dl > bitCnt) throw new Error("DEFLATE 距离解码失败");
+          bitBuf >>>= dl;
+          bitCnt -= dl;
+          dsym = de & 65535;
+        } else {
+          if (bitCnt <= ROOT_BITS) throw new Error("DEFLATE 距离解码失败");
+          const subOff = -de >>> 4;
+          const subMask = (1 << (-de & 15)) - 1;
+          const de2 = distTable[subOff + (bitBuf >>> ROOT_BITS & subMask)];
+          const dl2 = de2 >>> 16;
+          const dtl = ROOT_BITS + dl2;
+          if (dl2 === 0 || dtl > bitCnt) throw new Error("DEFLATE 距离解码失败");
+          bitBuf >>>= dtl;
+          bitCnt -= dtl;
+          dsym = de2 & 65535;
+        }
+        if (dsym >= 30) throw new Error("无效的 DEFLATE 距离码");
+        let dist = DIST_BASE[dsym];
+        const dex = DIST_EXTRA[dsym];
+        if (dex) {
+          if (bitCnt < dex) {
+            while (bitCnt <= 16 && pos < srcLen) {
+              bitBuf |= src[pos++] << bitCnt;
+              bitCnt += 8;
+            }
+            if (bitCnt < dex) throw new Error("DEFLATE 距离扩展位截断");
+          }
+          dist += bitBuf & (1 << dex) - 1;
+          bitBuf >>>= dex;
+          bitCnt -= dex;
+        }
+        if (dist > outPos) throw new Error("DEFLATE 回溯距离越界");
+        if (outPos + len > out.length) ensureOut(len);
+        if (dist === 1) {
+          if (len <= 16) {
+            const b = out[outPos - 1];
+            for (let k = 0; k < len; k++) out[outPos + k] = b;
+          } else {
+            out.fill(out[outPos - 1], outPos, outPos + len);
+          }
+          outPos += len;
+        } else if (len <= dist) {
+          if (len <= 64) {
+            let srcP = outPos - dist;
+            for (let k = 0; k < len; k++) out[outPos + k] = out[srcP + k];
+          } else {
+            out.copyWithin(outPos, outPos - dist, outPos - dist + len);
+          }
+          outPos += len;
+        } else {
+          let end = outPos + len;
+          while (outPos < end) {
+            out[outPos] = out[outPos - dist];
+            outPos++;
+          }
+        }
+      }
+    } while (!bfinal);
+    return outPos === out.length ? out : out.subarray(0, outPos);
+  }
+  function decodeZipName(data, start, len) {
+    let ascii = true;
+    for (let i = 0; i < len; i++) {
+      if (data[start + i] >= 128) {
+        ascii = false;
+        break;
+      }
+    }
+    if (ascii) {
+      if (len <= 128) {
+        let s = "";
+        for (let i = 0; i < len; i++) s += String.fromCharCode(data[start + i]);
+        return s;
+      }
+      return String.fromCharCode.apply(null, data.subarray(start, start + len));
+    }
+    return _utf8Decoder.decode(data.subarray(start, start + len));
+  }
   async function readZip(data) {
     if (!(data instanceof Uint8Array)) data = new Uint8Array(data);
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const len = data.byteLength;
     let eocd = -1;
     for (let i = len - 22; i >= 0 && i >= len - 22 - 65535; i--) {
-      if (view.getUint32(i, true) === 101010256) {
+      if (data[i] === 80 && data[i + 1] === 75 && data[i + 2] === 5 && data[i + 3] === 6) {
         eocd = i;
         break;
       }
@@ -3245,23 +3868,23 @@
       const extraLen = view.getUint16(off + 30, true);
       const commentLen = view.getUint16(off + 32, true);
       const localOff = view.getUint32(off + 42, true);
-      const nameBytes = data.subarray(off + 46, off + 46 + nameLen);
-      const name = _utf8Decoder.decode(nameBytes);
+      const name = decodeZipName(data, off + 46, nameLen);
       entries[name] = { compMethod, compSize, uncompSize, localOff };
       off += 46 + nameLen + extraLen + commentLen;
     }
     return { data, view, entries, cache: new LRUCache(ZIP_ENTRY_CACHE_MAX) };
   }
-  async function readEntry(zip, name) {
+  function readEntrySync(zip, name) {
     if (!zip) return null;
     if (zip.cache && zip.cache.has(name)) return zip.cache.get(name);
     const e = zip.entries[name];
     if (!e) return null;
     const lOff = e.localOff;
-    const nameLen = zip.view.getUint16(lOff + 26, true);
-    const extraLen = zip.view.getUint16(lOff + 28, true);
+    const d = zip.data;
+    const nameLen = d[lOff + 26] | d[lOff + 27] << 8;
+    const extraLen = d[lOff + 28] | d[lOff + 29] << 8;
     const dataStart = lOff + 30 + nameLen + extraLen;
-    const compressed = zip.data.subarray(dataStart, dataStart + e.compSize);
+    const compressed = d.subarray(dataStart, dataStart + e.compSize);
     let result = null;
     if (e.compMethod === 0) {
       result = compressed;
@@ -3271,32 +3894,26 @@
           "ZIP 条目声明解压体积过大（" + e.uncompSize + " 字节），已中止以防解压炸弹"
         );
       }
-      const ds = new DecompressionStream("deflate-raw");
-      const rs = new ReadableStream({
-        start(c) {
-          c.enqueue(compressed);
-          c.close();
-        }
-      });
-      const buf = await new Response(rs.pipeThrough(ds)).arrayBuffer();
-      if (buf.byteLength > MAX_UNCOMPRESSED_SIZE) {
-        throw new Error(
-          "ZIP 条目解压后体积超过上限（" + buf.byteLength + " 字节），已中止以防解压炸弹"
-        );
-      }
-      result = new Uint8Array(buf);
+      result = inflateRaw(compressed, e.uncompSize);
     } else {
       throw new Error("不支持的压缩方法: " + e.compMethod);
     }
     if (zip.cache) zip.cache.set(name, result);
     return result;
   }
-  async function readEntryText(zip, name) {
-    const bytes = await readEntry(zip, name);
+  function readEntryTextSync(zip, name) {
+    const bytes = readEntrySync(zip, name);
     if (!bytes) return null;
     return _utf8Decoder.decode(bytes);
   }
+  async function readEntry(zip, name) {
+    return readEntrySync(zip, name);
+  }
+  async function readEntryText(zip, name) {
+    return readEntryTextSync(zip, name);
+  }
   function bytesToBase64(bytes) {
+    if (typeof bytes.toBase64 === "function") return bytes.toBase64();
     let s = "";
     const chunk = 32768;
     for (let i = 0; i < bytes.length; i += chunk) {
@@ -3305,7 +3922,10 @@
     return btoa(s);
   }
   function base64ToBytes(b64) {
-    let s = String(b64).replace(/[\s\x00]/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    let s = String(b64);
+    if (/[\s\x00\-_]/.test(s)) {
+      s = s.replace(/[\s\x00]/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    }
     const pad = s.length % 4;
     if (pad === 2) s += "==";
     else if (pad === 3) s += "=";
@@ -3346,36 +3966,87 @@
 
   // ofd/shared/color.js
   function parseColorComponents(str) {
-    const parts = String(str || "").trim().split(/\s+/).filter(Boolean);
+    if (!str) return [];
+    const s = String(str);
+    const n = s.length;
     const out = [];
-    for (const s of parts) {
-      if (s.startsWith("#")) {
-        const v = parseInt(s.slice(1), 16);
+    let i = 0;
+    while (i < n) {
+      while (i < n && s.charCodeAt(i) <= 32) i++;
+      if (i >= n) break;
+      const start = i;
+      while (i < n && s.charCodeAt(i) > 32) i++;
+      if (s.charCodeAt(start) === 35) {
+        const v = parseInt(s.slice(start + 1, i), 16);
         out.push(isNaN(v) ? 0 : v);
       } else {
-        const v = parseFloat(s);
+        const v = parseFloat(s.slice(start, i));
         out.push(isNaN(v) ? 0 : v);
       }
     }
     return out;
   }
+  function fastParseRgb8(str, a) {
+    const n = str.length;
+    let i = 0;
+    let c0 = 0, c1 = 0, c2 = 0;
+    let count = 0;
+    while (i < n) {
+      while (i < n && str.charCodeAt(i) <= 32) i++;
+      if (i >= n) break;
+      if (count >= 3) return null;
+      let v = 0;
+      let neg = false;
+      const cc0 = str.charCodeAt(i);
+      if (cc0 === 45) {
+        neg = true;
+        i++;
+      } else if (cc0 === 43) {
+        i++;
+      }
+      const digitStart = i;
+      while (i < n) {
+        const cc = str.charCodeAt(i);
+        if (cc >= 48 && cc <= 57) {
+          v = v * 10 + (cc - 48);
+          i++;
+        } else if (cc <= 32) {
+          break;
+        } else {
+          return null;
+        }
+      }
+      if (i === digitStart) return null;
+      if (neg) v = 0;
+      else if (v > 255) v = 255;
+      if (count === 0) c0 = v;
+      else if (count === 1) c1 = v;
+      else c2 = v;
+      count++;
+    }
+    if (count === 0) return null;
+    return { r: c0, g: c1, b: c2, a };
+  }
   function colorFromComponents(vals, cs, a) {
     const type = (cs && cs.type || "RGB").toUpperCase();
     const bits = cs && +cs.bits > 0 ? +cs.bits : 8;
-    const max = Math.pow(2, bits) - 1;
-    const ch = vals.map((v) => {
-      const n = Math.max(0, Math.min(max, v));
-      return Math.round(n * 255 / max);
-    });
+    const max = bits === 8 ? 255 : Math.pow(2, bits) - 1;
+    const len = vals.length;
+    const ch = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const v = vals[i];
+      const n = v < 0 ? 0 : v > max ? max : v;
+      ch[i] = max === 255 ? Math.round(n) : Math.round(n * 255 / max);
+    }
     if (type === "GRAY") {
-      const g = ch.length ? ch[0] : 0;
+      const g = len ? ch[0] : 0;
       return { r: g, g, b: g, a };
     }
     if (type === "CMYK") {
-      const c = ch.length > 0 ? ch[0] : 0;
-      const m = ch.length > 1 ? ch[1] : 0;
-      const y = ch.length > 2 ? ch[2] : 0;
-      const k = ch.length > 3 ? ch[3] : 0;
+      const c = len > 0 ? ch[0] : 0;
+      const m = len > 1 ? ch[1] : 0;
+      const y = len > 2 ? ch[2] : 0;
+      const k = len > 3 ? ch[3] : 0;
       return {
         r: Math.round(255 * (1 - c / 255) * (1 - k / 255)),
         g: Math.round(255 * (1 - m / 255) * (1 - k / 255)),
@@ -3384,28 +4055,41 @@
       };
     }
     return {
-      r: ch.length > 0 ? ch[0] : 0,
-      g: ch.length > 1 ? ch[1] : 0,
-      b: ch.length > 2 ? ch[2] : 0,
+      r: len > 0 ? ch[0] : 0,
+      g: len > 1 ? ch[1] : 0,
+      b: len > 2 ? ch[2] : 0,
       a
     };
   }
-  function parseColor(el, res, defaultCs) {
-    if (!el) return null;
-    const alpha = attr(el, "Alpha");
+  function resolveColorValues(val, alpha, csId, index, res, defaultCs) {
     let a = 1;
-    if (alpha !== null && alpha !== "")
-      a = Math.max(0, Math.min(1, parseFloat(alpha) / 255));
-    const csId = attr(el, "ColorSpace") || defaultCs || "";
-    const cs = res && res.colorSpaces && csId != null ? res.colorSpaces[csId] : null;
-    const index = attr(el, "Index");
+    if (alpha !== null && alpha !== "") {
+      const af = parseFloat(alpha) / 255;
+      a = af < 0 ? 0 : af > 1 ? 1 : af;
+    }
+    const cid = csId || defaultCs || "";
+    const cs = res && res.colorSpaces && cid != null ? res.colorSpaces[cid] : null;
     if (index !== null && index !== "" && cs && cs.palette) {
       const entry = cs.palette[parseInt(index, 10)];
       if (entry) return colorFromComponents(entry, cs, a);
     }
-    const val = attr(el, "Value");
     if (!val) return { r: 0, g: 0, b: 0, a };
+    if (!cs || (cs.type || "RGB").toUpperCase() === "RGB" && (!(cs.bits > 0) || +cs.bits === 8)) {
+      const fast = fastParseRgb8(val, a);
+      if (fast) return fast;
+    }
     return colorFromComponents(parseColorComponents(val), cs, a);
+  }
+  function parseColor(el, res, defaultCs) {
+    if (!el) return null;
+    return resolveColorValues(
+      attr(el, "Value"),
+      attr(el, "Alpha"),
+      attr(el, "ColorSpace"),
+      attr(el, "Index"),
+      res,
+      defaultCs
+    );
   }
   var _colorCache = /* @__PURE__ */ new Map();
   function colorToCss(c) {
@@ -3447,7 +4131,7 @@
     Object.assign(target.drawParams, src.drawParams);
     Object.assign(target.compositeUnits, src.compositeUnits);
   }
-  async function parseRes(resPath, zip, defaultCs) {
+  function parseResFromRoot(root, resPath, zip, defaultCs) {
     const res = {
       fonts: {},
       colorSpaces: {},
@@ -3455,12 +4139,19 @@
       drawParams: {},
       compositeUnits: {}
     };
-    const xmlText = await readEntryText(zip, resPath);
-    if (!xmlText) return res;
-    const root = parseXml(xmlText).documentElement;
+    if (!root) return res;
     const baseLoc = attr(root, "BaseLoc") || "";
     const baseDir = baseLoc ? resolvePath(resPath, baseLoc) : dirOf(resPath);
-    const csEl = child(root, "ColorSpaces");
+    let csEl = null, fontsEl = null, mmEl = null, dpEl = null, compEl = null;
+    for (let i = 0; i < root.children.length; i++) {
+      const c = root.children[i];
+      const t = stripNs(c.tag);
+      if (t === "ColorSpaces" && !csEl) csEl = c;
+      else if (t === "Fonts" && !fontsEl) fontsEl = c;
+      else if (t === "MultiMedias" && !mmEl) mmEl = c;
+      else if (t === "DrawParams" && !dpEl) dpEl = c;
+      else if (t === "CompositeGraphicUnits" && !compEl) compEl = c;
+    }
     if (csEl)
       for (const c of children(csEl, "ColorSpace")) {
         const palEl = child(c, "Palette");
@@ -3470,7 +4161,6 @@
           palette: palEl ? children(palEl, "CV").map((cv) => parseColorComponents(text(cv))) : null
         };
       }
-    const fontsEl = child(root, "Fonts");
     if (fontsEl)
       for (const f of children(fontsEl, "Font")) {
         const fontFileEl = child(f, "FontFile");
@@ -3482,7 +4172,6 @@
           _zip: zip
         };
       }
-    const mmEl = child(root, "MultiMedias");
     if (mmEl)
       for (const m of children(mmEl, "MultiMedia")) {
         const mf = child(m, "MediaFile");
@@ -3494,7 +4183,6 @@
           _zip: zip
         };
       }
-    const dpEl = child(root, "DrawParams");
     if (dpEl)
       for (const d of children(dpEl, "DrawParam")) {
         const dp = {
@@ -3506,29 +4194,160 @@
           miterLimit: num(d, "MiterLimit", null),
           dashOffset: num(d, "DashOffset", null)
         };
-        const sc = child(d, "StrokeColor");
+        let sc = null, fc = null;
+        for (let i = 0; i < d.children.length; i++) {
+          const ch = d.children[i];
+          const t = stripNs(ch.tag);
+          if (t === "StrokeColor" && !sc) sc = ch;
+          else if (t === "FillColor" && !fc) fc = ch;
+        }
         if (sc) {
           const g = parseGradient(sc);
           if (g) dp.strokeGradient = g;
           else dp.strokeColor = parseColor(sc, res, defaultCs);
         }
-        const fc = child(d, "FillColor");
         if (fc) {
           const g = parseGradient(fc);
           if (g) dp.fillGradient = g;
           else dp.fillColor = parseColor(fc, res, defaultCs);
         }
-        res.drawParams[attr(d, "ID")] = dp;
+        res.drawParams[dp.id] = dp;
       }
     return res;
+  }
+  function splitCompositeSection(xmlText) {
+    if (xmlText.indexOf("CompositeGraphicUnits") < 0) {
+      return { mainXml: xmlText, compSection: null };
+    }
+    const mOpen = /<(?:[A-Za-z0-9_-]+:)?CompositeGraphicUnits(?:\s[^>]*)?>/.exec(
+      xmlText
+    );
+    if (!mOpen || mOpen[0].endsWith("/>")) {
+      return { mainXml: xmlText, compSection: null };
+    }
+    const openLt = mOpen.index;
+    const openEnd = openLt + mOpen[0].length;
+    const tagSlice = mOpen[0].slice(1, -1).trim();
+    const spaceIdx = tagSlice.search(/\s/);
+    const tagName = spaceIdx >= 0 ? tagSlice.slice(0, spaceIdx) : tagSlice;
+    const closeMarker = "</" + tagName + ">";
+    let closeIdx = xmlText.indexOf(closeMarker, openEnd);
+    let closeEnd;
+    if (closeIdx >= 0) {
+      closeEnd = closeIdx + closeMarker.length;
+    } else {
+      const mClose = /<\/(?:[A-Za-z0-9_-]+:)?CompositeGraphicUnits\s*>/.exec(
+        xmlText.slice(openEnd)
+      );
+      if (!mClose) return { mainXml: xmlText, compSection: null };
+      closeIdx = openEnd + mClose.index;
+      closeEnd = closeIdx + mClose[0].length;
+    }
+    return {
+      mainXml: xmlText.slice(0, openLt) + xmlText.slice(closeEnd),
+      compSection: xmlText.slice(openEnd, closeIdx)
+    };
+  }
+  async function parseResWithRoot(resPath, zip, defaultCs) {
+    const xmlText = readEntryTextSync(zip, resPath);
+    if (!xmlText) {
+      return {
+        res: {
+          fonts: {},
+          colorSpaces: {},
+          multiMedias: {},
+          drawParams: {},
+          compositeUnits: {}
+        },
+        compSection: null
+      };
+    }
+    const { mainXml, compSection } = splitCompositeSection(xmlText);
+    const root = parseXml(mainXml).documentElement;
+    return {
+      res: parseResFromRoot(root, resPath, zip, defaultCs),
+      compSection
+    };
+  }
+  async function parseRes(resPath, zip, defaultCs) {
+    const xmlText = readEntryTextSync(zip, resPath);
+    if (!xmlText) {
+      return {
+        fonts: {},
+        colorSpaces: {},
+        multiMedias: {},
+        drawParams: {},
+        compositeUnits: {}
+      };
+    }
+    const root = parseXml(xmlText).documentElement;
+    return parseResFromRoot(root, resPath, zip, defaultCs);
   }
 
   // ofd/core/page.js
   function normalizeCtx(ctx) {
     return ctx || {};
   }
-  function parseClips(el, ctx) {
-    const clipsEl = child(el, "Clips");
+  function codePointLength(s) {
+    const len = s.length;
+    let count = len;
+    for (let i = 0; i < len; i++) {
+      const cc = s.charCodeAt(i);
+      if (cc >= 55296 && cc <= 56319 && i + 1 < len) {
+        const c2 = s.charCodeAt(i + 1);
+        if (c2 >= 56320 && c2 <= 57343) {
+          count--;
+          i++;
+        }
+      }
+    }
+    return count;
+  }
+  function trimTextCodeNewlines(t) {
+    if (!t || t.indexOf("\n") < 0) return t || "";
+    return t.replace(/^\s*\n[\s ]*/, "").replace(/[\s ]*\n\s*$/, "");
+  }
+  function parseNumAttr(v, dflt) {
+    if (v == null || v === "") return dflt;
+    const n = parseFloat(v);
+    return isFinite(n) ? n : dflt;
+  }
+  function parseBoolAttr(v, dflt) {
+    if (v == null || v === "") return dflt;
+    return v === "true" || v === "1";
+  }
+  function parseGlyphIds(raw) {
+    if (!raw) return null;
+    const s = raw.trim();
+    if (!s) return null;
+    const n = s.length;
+    const gids = [];
+    let i = 0;
+    while (i < n) {
+      while (i < n && s.charCodeAt(i) <= 32) i++;
+      if (i >= n) break;
+      const st = i;
+      while (i < n && s.charCodeAt(i) > 32) i++;
+      const numVal = Number(s.slice(st, i));
+      if (!Number.isFinite(numVal)) return null;
+      gids.push(numVal);
+    }
+    return gids.length ? gids : null;
+  }
+  function buildGlyphMapFromSegments(segments) {
+    if (!segments || !segments.length) return null;
+    const map = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const gids = seg.glyphs;
+      const last = gids.length - 1;
+      for (let j = 0; j < seg.codeCount; j++) {
+        map[seg.codePosition + j] = gids[j < last ? j : last];
+      }
+    }
+    return map;
+  }
+  function parseClipsEl(clipsEl, ctx) {
     if (!clipsEl) return null;
     const tfAttr = attr(clipsEl, "TransFlag");
     let transFlag;
@@ -3543,20 +4362,30 @@
       const areas = [];
       for (const areaEl of children(clipEl, "Area")) {
         const ctm = parseMatrix(attr(areaEl, "CTM"));
-        const paths = children(areaEl, "Path").map((p) => ({
-          boundary: parseBox(attr(p, "Boundary")),
-          ctm: parseMatrix(attr(p, "CTM")),
-          abbr: text(child(p, "AbbreviatedData")),
-          rule: attr(p, "Rule")
-        }));
-        const texts = children(areaEl, "Text").map(
-          (t) => parseTextObject(t, void 0, ctx)
-        );
+        const paths = [];
+        const texts = [];
+        for (let i = 0; i < areaEl.children.length; i++) {
+          const ch = areaEl.children[i];
+          const tag = stripNs(ch.tag);
+          if (tag === "Path") {
+            paths.push({
+              boundary: parseBox(attr(ch, "Boundary")),
+              ctm: parseMatrix(attr(ch, "CTM")),
+              abbr: text(child(ch, "AbbreviatedData")),
+              rule: attr(ch, "Rule")
+            });
+          } else if (tag === "Text") {
+            texts.push(parseTextObject(ch, void 0, ctx));
+          }
+        }
         if (paths.length || texts.length) areas.push({ ctm, paths, texts });
       }
       if (areas.length) clips.push({ transFlag, areas });
     }
     return clips.length ? clips : null;
+  }
+  function parseClips(el, ctx) {
+    return parseClipsEl(child(el, "Clips"), ctx);
   }
   function parseObjectEl(c, layerDp, ctx) {
     const name = stripNs(c.tag);
@@ -3574,44 +4403,15 @@
       };
     return null;
   }
-  function parseLayer(layerEl, layerDp, ctx) {
-    const drawParam = attr(layerEl, "DrawParam") || layerDp;
-    const objects = [];
-    for (const c of layerEl.children) {
-      const obj = parseObjectEl(c, drawParam, ctx);
-      if (obj) objects.push(obj);
-    }
-    return { drawParam, objects };
-  }
-  async function parseCompositeUnits(resPath, zip, ctx) {
-    ctx = normalizeCtx(ctx);
-    const units = {};
-    const xmlText = await readEntryText(zip, resPath);
-    if (!xmlText) return units;
-    const root = parseXml(xmlText).documentElement;
-    const list = child(root, "CompositeGraphicUnits");
-    if (!list) return units;
-    for (const u of children(list, "CompositeGraphicUnit")) {
-      const layers = [];
-      for (const content of children(u, "Content")) {
-        const layerEls = children(content, "Layer");
-        if (layerEls.length) {
-          for (const l of layerEls) layers.push(parseLayer(l, void 0, ctx));
-          const direct = parseLayer(content, void 0, ctx);
-          if (direct.objects.length) layers.push(direct);
-        } else {
-          layers.push(parseLayer(content, void 0, ctx));
-        }
-      }
-      const boundary = attr(u, "Boundary") ? parseBox(attr(u, "Boundary")) : { x: 0, y: 0, w: num(u, "Width", 0), h: num(u, "Height", 0) };
-      units[attr(u, "ID")] = { boundary, layers };
-    }
-    return units;
-  }
   function parseGradient(el, res, defaultCs) {
-    if (!el) return null;
-    const ax = child(el, "AxialShd");
-    const rad = child(el, "RadialShd");
+    if (!el || !el.children || !el.children.length) return null;
+    let ax = null, rad = null;
+    for (let i = 0; i < el.children.length; i++) {
+      const c = el.children[i];
+      const t = stripNs(c.tag);
+      if (t === "AxialShd" && !ax) ax = c;
+      else if (t === "RadialShd" && !rad) rad = c;
+    }
     const g = ax || rad;
     if (!g) return null;
     const nums = (s) => (s || "").trim().split(/\s+/).map(parseFloat).filter((n) => !isNaN(n));
@@ -3627,7 +4427,10 @@
     if (!stops.length) stops = readStops("Stop");
     if (stops.some((s) => s.pos === null)) {
       const n = stops.length || 1;
-      stops = stops.map((s, i) => ({ pos: s.pos === null ? i / (n - 1 || 1) : s.pos, color: s.color }));
+      stops = stops.map((s, i) => ({
+        pos: s.pos === null ? i / (n - 1 || 1) : s.pos,
+        color: s.color
+      }));
     }
     return {
       kind: ax ? "axial" : "radial",
@@ -3639,11 +4442,18 @@
   }
   function parsePathObject(el, layerDp, ctx) {
     ctx = normalizeCtx(ctx);
-    const fillEl = child(el, "FillColor");
-    const strokeEl = child(el, "StrokeColor");
-    const abbr = child(el, "AbbreviatedData");
-    const fillGrad = parseGradient(fillEl, ctx.res, ctx.defaultCs);
-    const strokeGrad = parseGradient(strokeEl, ctx.res, ctx.defaultCs);
+    let fillEl = null, strokeEl = null, abbr = null, clipsEl = null;
+    const ch = el.children;
+    for (let i = 0; i < ch.length; i++) {
+      const c = ch[i];
+      const t = stripNs(c.tag);
+      if (t === "FillColor" && !fillEl) fillEl = c;
+      else if (t === "StrokeColor" && !strokeEl) strokeEl = c;
+      else if (t === "AbbreviatedData" && !abbr) abbr = c;
+      else if (t === "Clips" && !clipsEl) clipsEl = c;
+    }
+    const fillGrad = fillEl ? parseGradient(fillEl, ctx.res, ctx.defaultCs) : null;
+    const strokeGrad = strokeEl ? parseGradient(strokeEl, ctx.res, ctx.defaultCs) : null;
     return {
       type: "path",
       id: attr(el, "ID"),
@@ -3651,8 +4461,8 @@
       ctm: parseMatrix(attr(el, "CTM")),
       lineWidth: num(el, "LineWidth", null),
       dash: attr(el, "DashPattern") || null,
-      stroke: bool(el, "Stroke", true),
-      fill: bool(el, "Fill", false),
+      stroke: parseBoolAttr(el.attrs.Stroke, true),
+      fill: parseBoolAttr(el.attrs.Fill, false),
       fillColor: fillGrad ? null : fillEl ? parseColor(fillEl, ctx.res, ctx.defaultCs) : null,
       fillGradient: fillGrad,
       strokeColor: strokeGrad ? null : strokeEl ? parseColor(strokeEl, ctx.res, ctx.defaultCs) : null,
@@ -3660,77 +4470,76 @@
       abbreviatedData: abbr ? text(abbr) : "",
       rule: attr(el, "Rule"),
       drawParam: attr(el, "DrawParam") || layerDp,
-      clips: parseClips(el, ctx)
+      clips: clipsEl ? parseClipsEl(clipsEl, ctx) : null
     };
-  }
-  function parseGlyphMap(el) {
-    const segments = [];
-    for (const cg of children(el, "CGTransform")) {
-      const g = child(cg, "Glyphs");
-      if (!g) continue;
-      const raw = (g.text || "").trim();
-      if (!raw) continue;
-      const gids = raw.split(/\s+/).map(Number);
-      if (!gids.length || gids.some((n) => !Number.isFinite(n))) continue;
-      const cp = +attr(cg, "CodePosition");
-      const cc = +attr(cg, "CodeCount");
-      segments.push({
-        codePosition: Number.isFinite(cp) && cp >= 0 ? cp : 0,
-        codeCount: Number.isFinite(cc) && cc > 0 ? Math.min(cc, 1e6) : gids.length,
-        glyphs: gids
-      });
-    }
-    if (!segments.length) return null;
-    const map = [];
-    for (const seg of segments) {
-      for (let j = 0; j < seg.codeCount; j++) {
-        const gid = seg.glyphs[Math.min(j, seg.glyphs.length - 1)];
-        map[seg.codePosition + j] = gid;
-      }
-    }
-    return map;
   }
   function parseTextObject(el, layerDp, ctx) {
     ctx = normalizeCtx(ctx);
-    const fillEl = child(el, "FillColor");
-    const strokeEl = child(el, "StrokeColor");
-    const textCodes = children(el, "TextCode").map((tc) => ({
-      x: num(tc, "X", 0),
-      y: num(tc, "Y", 0),
-      deltaX: attr(tc, "DeltaX"),
-      deltaY: attr(tc, "DeltaY"),
-      // 仅剥离 XML 缩进产生的换行空白；保留行内首尾空格字形（它们按 DeltaX 占位，
-      // 若误删会导致后续字符合并到窄间距重叠，整段文字挤成一团）
-      text: (tc.text || "").replace(/^\s*\n[\s ]*/, "").replace(/[\s ]*\n\s*$/, "")
-    }));
+    let fillEl = null, strokeEl = null, clipsEl = null;
+    const textCodes = [];
+    let glyphSegments = null;
     let codeOffset = 0;
-    for (const tc of textCodes) {
-      tc.codeStart = codeOffset;
-      codeOffset += Array.from(tc.text).length;
+    const ch = el.children;
+    for (let i = 0; i < ch.length; i++) {
+      const c = ch[i];
+      const t = stripNs(c.tag);
+      if (t === "TextCode") {
+        const txt = trimTextCodeNewlines(c.text);
+        const tc = {
+          x: num(c, "X", 0),
+          y: num(c, "Y", 0),
+          deltaX: attr(c, "DeltaX"),
+          deltaY: attr(c, "DeltaY"),
+          text: txt,
+          codeStart: codeOffset
+        };
+        codeOffset += codePointLength(txt);
+        textCodes.push(tc);
+      } else if (t === "FillColor" && !fillEl) {
+        fillEl = c;
+      } else if (t === "StrokeColor" && !strokeEl) {
+        strokeEl = c;
+      } else if (t === "CGTransform") {
+        const g = child(c, "Glyphs");
+        if (g) {
+          const gids = parseGlyphIds(g.text);
+          if (gids) {
+            const cp = +attr(c, "CodePosition");
+            const cc = +attr(c, "CodeCount");
+            if (!glyphSegments) glyphSegments = [];
+            glyphSegments.push({
+              codePosition: Number.isFinite(cp) && cp >= 0 ? cp : 0,
+              codeCount: Number.isFinite(cc) && cc > 0 ? Math.min(cc, 1e6) : gids.length,
+              glyphs: gids
+            });
+          }
+        }
+      } else if (t === "Clips" && !clipsEl) {
+        clipsEl = c;
+      }
     }
-    const glyphMap = parseGlyphMap(el);
+    const a = el.attrs;
     return {
       type: "text",
-      id: attr(el, "ID"),
-      boundary: parseBox(attr(el, "Boundary")),
-      ctm: parseMatrix(attr(el, "CTM")),
-      fontId: attr(el, "Font"),
-      size: num(el, "Size", null),
-      readDirection: num(el, "ReadDirection", 0),
-      charDirection: num(el, "CharDirection", 0),
-      hScale: num(el, "HScale", 1),
-      lineWidth: num(el, "LineWidth", null),
-      weight: num(el, "Weight", 400),
-      italic: bool(el, "Italic", false),
-      stroke: bool(el, "Stroke", false),
-      fill: bool(el, "Fill", true),
+      id: a.ID != null ? a.ID : null,
+      boundary: parseBox(a.Boundary),
+      ctm: parseMatrix(a.CTM),
+      fontId: a.Font != null ? a.Font : null,
+      size: parseNumAttr(a.Size, null),
+      readDirection: parseNumAttr(a.ReadDirection, 0),
+      charDirection: parseNumAttr(a.CharDirection, 0),
+      hScale: parseNumAttr(a.HScale, 1),
+      lineWidth: parseNumAttr(a.LineWidth, null),
+      weight: parseNumAttr(a.Weight, 400),
+      italic: parseBoolAttr(a.Italic, false),
+      stroke: parseBoolAttr(a.Stroke, false),
+      fill: parseBoolAttr(a.Fill, true),
       fillColor: fillEl ? parseColor(fillEl, ctx.res, ctx.defaultCs) : { r: 0, g: 0, b: 0, a: 1 },
       strokeColor: strokeEl ? parseColor(strokeEl, ctx.res, ctx.defaultCs) : null,
       textCodes,
-      // 全文逐字字形索引；null 表示未提供 Glyphs
-      glyphMap,
-      drawParam: attr(el, "DrawParam") || layerDp,
-      clips: parseClips(el, ctx)
+      glyphMap: buildGlyphMapFromSegments(glyphSegments),
+      drawParam: a.DrawParam || layerDp,
+      clips: clipsEl ? parseClipsEl(clipsEl, ctx) : null
     };
   }
   function parseImageObject(el, ctx) {
@@ -3742,29 +4551,858 @@
       clips: parseClips(el, ctx)
     };
   }
-  async function parsePage(pagePath, zip, ctx) {
-    ctx = normalizeCtx(ctx);
-    const xmlText = await readEntryText(zip, pagePath);
-    if (!xmlText) return { pagePath, pageBox: null, templates: [], layers: [] };
-    const root = parseXml(xmlText).documentElement;
-    const area = child(root, "Area");
-    let pageBox = null;
-    if (area) {
-      const box = child(area, "PhysicalBox");
-      if (box) pageBox = parseBox(text(box));
+  function scanAttrs(str, i, n, onAttr) {
+    let selfClosing = false;
+    while (i < n) {
+      let cc = str.charCodeAt(i);
+      while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+        i++;
+        if (i >= n) break;
+        cc = str.charCodeAt(i);
+      }
+      if (i >= n) break;
+      if (cc === 62) {
+        i++;
+        break;
+      }
+      if (cc === 47) {
+        selfClosing = true;
+        i++;
+        if (i < n && str.charCodeAt(i) === 62) i++;
+        break;
+      }
+      const anStart = i;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+          break;
+        i++;
+      }
+      const an = str.slice(anStart, i);
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      let val = "";
+      if (i < n && str.charCodeAt(i) === 61) {
+        i++;
+        while (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+          i++;
+        }
+        if (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc === 34 || cc === 39) {
+            const q = cc === 34 ? '"' : "'";
+            const qe = str.indexOf(q, i + 1);
+            const raw = str.slice(i + 1, qe < 0 ? n : qe);
+            val = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+            i = qe < 0 ? n : qe + 1;
+          } else {
+            const vs = i;
+            while (i < n) {
+              cc = str.charCodeAt(i);
+              if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+                break;
+              i++;
+            }
+            const raw = str.slice(vs, i);
+            val = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+          }
+        }
+      } else if (!an) {
+        continue;
+      }
+      if (onAttr) onAttr(an, val);
     }
-    const templates = children(root, "Template").map((t) => ({
-      templateId: attr(t, "TemplateID"),
-      zOrder: attr(t, "ZOrder") || "Background"
-    }));
-    const content = child(root, "Content");
-    const layers = content ? children(content, "Layer").map((l) => parseLayer(l, void 0, ctx)) : [];
+    return selfClosing ? -i : i;
+  }
+  function parseDirectXml(str, pagePath, ctx, isUnit) {
+    ctx = normalizeCtx(ctx);
+    let pageBox = null;
+    const templates = [];
+    const layers = [];
+    let unitBoundary = null;
+    const tagStack = [];
+    let rootFound = false;
+    let seenArea = false;
+    let inArea = false;
+    let seenPhysBox = false;
+    let seenContent = false;
+    let inContent = false;
+    let directObjs = null;
+    let curLayer = null;
+    let curObj = null;
+    let objKind = 0;
+    let objDepth = 0;
+    let seenFill = false, seenStroke = false, seenAbbr = false, seenClips = false;
+    let curTextCode = null;
+    let curCodeOffset = 0;
+    let curGlyphSegments = null;
+    let curCgPos = 0, curCgCount = 0;
+    let inCg = false, seenGlyphs = false;
+    let collectingDepth = 0;
+    let collectingTarget = 0;
+    let textBuf = "";
+    let miniStack = null;
+    let miniKind = 0;
+    let miniRoot = null;
+    let cVal = null, cAlpha = null, cCs = null, cIdx = null;
+    const onColorAttr = (an, v) => {
+      if (an === "Value") cVal = v;
+      else if (an === "Alpha") cAlpha = v;
+      else if (an === "ColorSpace") cCs = v;
+      else if (an === "Index") cIdx = v;
+    };
+    let tmpId = null, tmpBound = null, tmpCtm = null, tmpDp = null;
+    let tmpLw = null, tmpDash = null, tmpStroke = null, tmpFill = null, tmpRule = null;
+    let tmpFont = null, tmpSize = null, tmpRd = null, tmpCd = null, tmpHs = null, tmpWt = null, tmpIt = null;
+    let tmpResId = null;
+    let tmpX = null, tmpY = null, tmpDx = null, tmpDy = null;
+    let tmpTplId = null, tmpZOrder = null;
+    let tmpW = null, tmpH = null;
+    const onUnitAttr = (an, v) => {
+      if (an === "Boundary") tmpBound = v;
+      else if (an === "Width") tmpW = v;
+      else if (an === "Height") tmpH = v;
+    };
+    const onTplAttr = (an, v) => {
+      if (an === "TemplateID") tmpTplId = v;
+      else if (an === "ZOrder") tmpZOrder = v;
+    };
+    const onLayerAttr = (an, v) => {
+      if (an === "DrawParam") tmpDp = v;
+    };
+    const onPathAttr = (an, v) => {
+      if (an === "ID") tmpId = v;
+      else if (an === "Boundary") tmpBound = v;
+      else if (an === "CTM") tmpCtm = v;
+      else if (an === "LineWidth") tmpLw = v;
+      else if (an === "DashPattern") tmpDash = v;
+      else if (an === "Stroke") tmpStroke = v;
+      else if (an === "Fill") tmpFill = v;
+      else if (an === "Rule") tmpRule = v;
+      else if (an === "DrawParam") tmpDp = v;
+    };
+    const onTextAttr = (an, v) => {
+      if (an === "ID") tmpId = v;
+      else if (an === "Boundary") tmpBound = v;
+      else if (an === "CTM") tmpCtm = v;
+      else if (an === "Font") tmpFont = v;
+      else if (an === "Size") tmpSize = v;
+      else if (an === "ReadDirection") tmpRd = v;
+      else if (an === "CharDirection") tmpCd = v;
+      else if (an === "HScale") tmpHs = v;
+      else if (an === "LineWidth") tmpLw = v;
+      else if (an === "Weight") tmpWt = v;
+      else if (an === "Italic") tmpIt = v;
+      else if (an === "Stroke") tmpStroke = v;
+      else if (an === "Fill") tmpFill = v;
+      else if (an === "DrawParam") tmpDp = v;
+    };
+    const onImageAttr = (an, v) => {
+      if (an === "Boundary") tmpBound = v;
+      else if (an === "CTM") tmpCtm = v;
+      else if (an === "ResourceID") tmpResId = v;
+    };
+    const onCompAttr = (an, v) => {
+      if (an === "ResourceID") tmpResId = v;
+      else if (an === "CTM") tmpCtm = v;
+      else if (an === "Boundary") tmpBound = v;
+      else if (an === "DrawParam") tmpDp = v;
+    };
+    const onTcAttr = (an, v) => {
+      if (an === "X") tmpX = v;
+      else if (an === "Y") tmpY = v;
+      else if (an === "DeltaX") tmpDx = v;
+      else if (an === "DeltaY") tmpDy = v;
+    };
+    const onCgAttr = (an, v) => {
+      if (an === "CodePosition") tmpX = v;
+      else if (an === "CodeCount") tmpY = v;
+    };
+    let curMiniAttrs = null;
+    const onMiniAttr = (an, v) => {
+      curMiniAttrs[an] = v;
+    };
+    let i = 0;
+    const n = str.length;
+    while (i < n) {
+      const lt = str.indexOf("<", i);
+      if (lt < 0) break;
+      if (lt > i) {
+        if (miniStack) {
+          const seg = str.slice(i, lt);
+          miniStack[miniStack.length - 1].text += seg.indexOf("&") >= 0 ? decodeEntities(seg) : seg;
+        } else if (collectingDepth && tagStack.length === collectingDepth) {
+          const seg = str.slice(i, lt);
+          textBuf += seg.indexOf("&") >= 0 ? decodeEntities(seg) : seg;
+        }
+      }
+      const c1 = str.charCodeAt(lt + 1);
+      if (c1 === 33) {
+        if (str.startsWith("<![CDATA[", lt)) {
+          const end2 = str.indexOf("]]>", lt + 9);
+          const cdata = str.slice(lt + 9, end2 < 0 ? n : end2);
+          if (miniStack) miniStack[miniStack.length - 1].text += cdata;
+          else if (collectingDepth && tagStack.length === collectingDepth)
+            textBuf += cdata;
+          i = end2 < 0 ? n : end2 + 3;
+          continue;
+        }
+        const close = str.startsWith("<!--", lt) ? "-->" : ">";
+        const end = str.indexOf(close, lt + 2);
+        i = end < 0 ? n : end + close.length;
+        continue;
+      }
+      if (c1 === 63) {
+        const end = str.indexOf(">", lt + 2);
+        i = end < 0 ? n : end + 1;
+        continue;
+      }
+      if (c1 === 47) {
+        const gt = str.indexOf(">", lt);
+        let s = lt + 2;
+        let e = gt < 0 ? n : gt;
+        while (s < e && str.charCodeAt(s) <= 32) s++;
+        while (e > s && str.charCodeAt(e - 1) <= 32) e--;
+        const name = str.slice(s, e);
+        const depth2 = tagStack.length;
+        const top = tagStack[depth2 - 1];
+        if (depth2 > 0 && name && top !== name && stripNs(top) !== stripNs(name)) {
+          throw new Error(
+            "XML 解析错误: 标签不匹配 <" + top + "> 与 </" + name + ">（位置 " + lt + "）"
+          );
+        }
+        if (miniStack) {
+          miniStack.pop();
+          if (miniStack.length === 0) {
+            miniStack = null;
+            if (miniKind === 1) {
+              if (objKind === 1) {
+                const fg = parseGradient(miniRoot, ctx.res, ctx.defaultCs);
+                if (fg) curObj.fillGradient = fg;
+                else curObj.fillColor = parseColor(miniRoot, ctx.res, ctx.defaultCs);
+              } else if (objKind === 2) {
+                curObj.fillColor = parseColor(miniRoot, ctx.res, ctx.defaultCs);
+              }
+            } else if (miniKind === 2) {
+              if (objKind === 1) {
+                const sg = parseGradient(miniRoot, ctx.res, ctx.defaultCs);
+                if (sg) curObj.strokeGradient = sg;
+                else
+                  curObj.strokeColor = parseColor(miniRoot, ctx.res, ctx.defaultCs);
+              } else if (objKind === 2) {
+                curObj.strokeColor = parseColor(miniRoot, ctx.res, ctx.defaultCs);
+              }
+            } else if (miniKind === 3) {
+              curObj.clips = parseClipsEl(miniRoot, ctx);
+            }
+            miniRoot = null;
+            miniKind = 0;
+          }
+        } else {
+          if (collectingDepth === depth2) {
+            if (collectingTarget === 1) {
+              pageBox = parseBox(textBuf.trim());
+            } else if (collectingTarget === 2) {
+              curObj.abbreviatedData = textBuf.trim();
+            } else if (collectingTarget === 3) {
+              const txt = trimTextCodeNewlines(textBuf);
+              curTextCode.text = txt;
+              curTextCode.codeStart = curCodeOffset;
+              curCodeOffset += codePointLength(txt);
+              curTextCode = null;
+            } else if (collectingTarget === 4) {
+              const gids = parseGlyphIds(textBuf);
+              if (gids) {
+                if (!curGlyphSegments) curGlyphSegments = [];
+                curGlyphSegments.push({
+                  codePosition: Number.isFinite(curCgPos) && curCgPos >= 0 ? curCgPos : 0,
+                  codeCount: Number.isFinite(curCgCount) && curCgCount > 0 ? Math.min(curCgCount, 1e6) : gids.length,
+                  glyphs: gids
+                });
+              }
+            }
+            collectingDepth = 0;
+            collectingTarget = 0;
+            textBuf = "";
+          }
+          if (curObj && depth2 === objDepth + 1 && inCg) {
+            inCg = false;
+            seenGlyphs = false;
+          } else if (curObj && depth2 === objDepth) {
+            if (objKind === 2) {
+              if (!curObj.fillColor) curObj.fillColor = { r: 0, g: 0, b: 0, a: 1 };
+              if (curGlyphSegments) {
+                curObj.glyphMap = buildGlyphMapFromSegments(curGlyphSegments);
+                curGlyphSegments = null;
+              }
+            }
+            curObj = null;
+            objKind = 0;
+            objDepth = 0;
+          } else if (depth2 === 3 && curLayer) {
+            curLayer = null;
+          } else if (depth2 === 2) {
+            if (isUnit && inContent && directObjs && directObjs.length) {
+              layers.push({ drawParam: void 0, objects: directObjs });
+              directObjs = null;
+            }
+            inArea = false;
+            inContent = false;
+          }
+        }
+        tagStack.pop();
+        i = gt < 0 ? n : gt + 1;
+        continue;
+      }
+      let ti = lt + 1;
+      while (ti < n) {
+        const cc = str.charCodeAt(ti);
+        if (cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+          break;
+        ti++;
+      }
+      const rawTag = str.slice(lt + 1, ti);
+      if (miniStack) {
+        curMiniAttrs = {};
+        const resEnd2 = scanAttrs(str, ti, n, onMiniAttr);
+        const selfClosing = resEnd2 < 0;
+        const node = {
+          tag: rawTag,
+          attrs: curMiniAttrs,
+          children: [],
+          text: ""
+        };
+        miniStack[miniStack.length - 1].children.push(node);
+        if (!selfClosing) {
+          tagStack.push(rawTag);
+          miniStack.push(node);
+        }
+        i = selfClosing ? -resEnd2 : resEnd2;
+        continue;
+      }
+      const depth = tagStack.length;
+      if (depth === 0) {
+        if (isUnit) {
+          tmpBound = null;
+          tmpW = null;
+          tmpH = null;
+          const resEnd2 = scanAttrs(str, ti, n, onUnitAttr);
+          unitBoundary = tmpBound != null ? parseBox(tmpBound) : { x: 0, y: 0, w: parseNumAttr(tmpW, 0), h: parseNumAttr(tmpH, 0) };
+          rootFound = true;
+          if (resEnd2 > 0) tagStack.push(rawTag);
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        } else {
+          const resEnd2 = scanAttrs(str, ti, n, null);
+          rootFound = true;
+          if (resEnd2 > 0) tagStack.push(rawTag);
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        }
+        continue;
+      }
+      const colon = rawTag.indexOf(":");
+      const tag = colon >= 0 ? rawTag.slice(colon + 1) : rawTag;
+      if (depth === 1) {
+        if (!isUnit && tag === "Template") {
+          tmpTplId = null;
+          tmpZOrder = null;
+          const resEnd2 = scanAttrs(str, ti, n, onTplAttr);
+          templates.push({
+            templateId: tmpTplId,
+            zOrder: tmpZOrder || "Background"
+          });
+          if (resEnd2 > 0) tagStack.push(rawTag);
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        } else {
+          const resEnd2 = scanAttrs(str, ti, n, null);
+          if (resEnd2 > 0) {
+            tagStack.push(rawTag);
+            if (!isUnit && tag === "Area" && !seenArea) {
+              seenArea = true;
+              inArea = true;
+            } else if (tag === "Content" && (isUnit || !seenContent)) {
+              seenContent = true;
+              inContent = true;
+              if (isUnit) directObjs = null;
+            }
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        }
+        continue;
+      }
+      if (depth === 2) {
+        if (inContent && tag === "Layer") {
+          tmpDp = null;
+          const resEnd2 = scanAttrs(str, ti, n, onLayerAttr);
+          const layer = { drawParam: tmpDp || void 0, objects: [] };
+          layers.push(layer);
+          if (resEnd2 > 0) {
+            tagStack.push(rawTag);
+            curLayer = layer;
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (!isUnit && inArea && tag === "PhysicalBox" && !seenPhysBox) {
+          seenPhysBox = true;
+          const resEnd2 = scanAttrs(str, ti, n, null);
+          if (resEnd2 < 0) {
+            pageBox = parseBox("");
+          } else {
+            tagStack.push(rawTag);
+            collectingDepth = 3;
+            collectingTarget = 1;
+            textBuf = "";
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+      }
+      if (!curObj && (curLayer || isUnit && inContent && depth === 2)) {
+        const targetArr = curLayer ? curLayer.objects : directObjs || (directObjs = []);
+        const layerDp = curLayer ? curLayer.drawParam : void 0;
+        if (tag === "TextObject") {
+          tmpId = null;
+          tmpBound = null;
+          tmpCtm = null;
+          tmpFont = null;
+          tmpSize = null;
+          tmpRd = null;
+          tmpCd = null;
+          tmpHs = null;
+          tmpLw = null;
+          tmpWt = null;
+          tmpIt = null;
+          tmpStroke = null;
+          tmpFill = null;
+          tmpDp = null;
+          const resEnd2 = scanAttrs(str, ti, n, onTextAttr);
+          const selfClosing = resEnd2 < 0;
+          const obj = {
+            type: "text",
+            id: tmpId,
+            boundary: parseBox(tmpBound),
+            ctm: parseMatrix(tmpCtm),
+            fontId: tmpFont,
+            size: parseNumAttr(tmpSize, null),
+            readDirection: parseNumAttr(tmpRd, 0),
+            charDirection: parseNumAttr(tmpCd, 0),
+            hScale: parseNumAttr(tmpHs, 1),
+            lineWidth: parseNumAttr(tmpLw, null),
+            weight: parseNumAttr(tmpWt, 400),
+            italic: parseBoolAttr(tmpIt, false),
+            stroke: parseBoolAttr(tmpStroke, false),
+            fill: parseBoolAttr(tmpFill, true),
+            fillColor: selfClosing ? { r: 0, g: 0, b: 0, a: 1 } : null,
+            strokeColor: null,
+            textCodes: [],
+            glyphMap: null,
+            drawParam: tmpDp || layerDp,
+            clips: null
+          };
+          targetArr.push(obj);
+          if (!selfClosing) {
+            tagStack.push(rawTag);
+            curObj = obj;
+            objKind = 2;
+            objDepth = depth + 1;
+            seenFill = false;
+            seenStroke = false;
+            seenClips = false;
+            curCodeOffset = 0;
+            curGlyphSegments = null;
+          }
+          i = selfClosing ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (tag === "PathObject") {
+          tmpId = null;
+          tmpBound = null;
+          tmpCtm = null;
+          tmpLw = null;
+          tmpDash = null;
+          tmpStroke = null;
+          tmpFill = null;
+          tmpRule = null;
+          tmpDp = null;
+          const resEnd2 = scanAttrs(str, ti, n, onPathAttr);
+          const selfClosing = resEnd2 < 0;
+          const obj = {
+            type: "path",
+            id: tmpId,
+            boundary: parseBox(tmpBound),
+            ctm: parseMatrix(tmpCtm),
+            lineWidth: parseNumAttr(tmpLw, null),
+            dash: tmpDash || null,
+            stroke: parseBoolAttr(tmpStroke, true),
+            fill: parseBoolAttr(tmpFill, false),
+            fillColor: null,
+            fillGradient: null,
+            strokeColor: null,
+            strokeGradient: null,
+            abbreviatedData: "",
+            rule: tmpRule,
+            drawParam: tmpDp || layerDp,
+            clips: null
+          };
+          targetArr.push(obj);
+          if (!selfClosing) {
+            tagStack.push(rawTag);
+            curObj = obj;
+            objKind = 1;
+            objDepth = depth + 1;
+            seenFill = false;
+            seenStroke = false;
+            seenAbbr = false;
+            seenClips = false;
+          }
+          i = selfClosing ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (tag === "ImageObject") {
+          tmpBound = null;
+          tmpCtm = null;
+          tmpResId = null;
+          const resEnd2 = scanAttrs(str, ti, n, onImageAttr);
+          const selfClosing = resEnd2 < 0;
+          const obj = {
+            type: "image",
+            boundary: parseBox(tmpBound),
+            ctm: parseMatrix(tmpCtm),
+            resourceId: tmpResId,
+            clips: null
+          };
+          targetArr.push(obj);
+          if (!selfClosing) {
+            tagStack.push(rawTag);
+            curObj = obj;
+            objKind = 3;
+            objDepth = depth + 1;
+            seenClips = false;
+          }
+          i = selfClosing ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (tag === "CompositeObject") {
+          tmpResId = null;
+          tmpCtm = null;
+          tmpBound = null;
+          tmpDp = null;
+          const resEnd2 = scanAttrs(str, ti, n, onCompAttr);
+          const selfClosing = resEnd2 < 0;
+          const obj = {
+            type: "composite",
+            resourceId: tmpResId,
+            ctm: parseMatrix(tmpCtm),
+            boundary: parseBox(tmpBound),
+            drawParam: tmpDp || layerDp,
+            clips: null
+          };
+          targetArr.push(obj);
+          if (!selfClosing) {
+            tagStack.push(rawTag);
+            curObj = obj;
+            objKind = 4;
+            objDepth = depth + 1;
+            seenClips = false;
+          }
+          i = selfClosing ? -resEnd2 : resEnd2;
+          continue;
+        }
+      }
+      if (curObj && depth === objDepth) {
+        if (objKind === 2 && tag === "TextCode") {
+          tmpX = null;
+          tmpY = null;
+          tmpDx = null;
+          tmpDy = null;
+          const resEnd2 = scanAttrs(str, ti, n, onTcAttr);
+          const tc = {
+            x: parseNumAttr(tmpX, 0),
+            y: parseNumAttr(tmpY, 0),
+            deltaX: tmpDx,
+            deltaY: tmpDy,
+            text: "",
+            codeStart: curCodeOffset
+          };
+          curObj.textCodes.push(tc);
+          if (resEnd2 > 0) {
+            tagStack.push(rawTag);
+            curTextCode = tc;
+            collectingDepth = depth + 1;
+            collectingTarget = 3;
+            textBuf = "";
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (objKind === 1 && tag === "AbbreviatedData" && !seenAbbr) {
+          seenAbbr = true;
+          const resEnd2 = scanAttrs(str, ti, n, null);
+          if (resEnd2 > 0) {
+            tagStack.push(rawTag);
+            collectingDepth = depth + 1;
+            collectingTarget = 2;
+            textBuf = "";
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if ((objKind === 1 || objKind === 2) && tag === "FillColor" && !seenFill) {
+          seenFill = true;
+          cVal = null;
+          cAlpha = null;
+          cCs = null;
+          cIdx = null;
+          const resEnd2 = scanAttrs(str, ti, n, onColorAttr);
+          if (resEnd2 < 0) {
+            curObj.fillColor = resolveColorValues(
+              cVal,
+              cAlpha,
+              cCs,
+              cIdx,
+              ctx.res,
+              ctx.defaultCs
+            );
+          } else {
+            const attrs = {};
+            if (cVal !== null) attrs.Value = cVal;
+            if (cAlpha !== null) attrs.Alpha = cAlpha;
+            if (cCs !== null) attrs.ColorSpace = cCs;
+            if (cIdx !== null) attrs.Index = cIdx;
+            miniRoot = { tag: rawTag, attrs, children: [], text: "" };
+            miniStack = [miniRoot];
+            miniKind = 1;
+            tagStack.push(rawTag);
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if ((objKind === 1 || objKind === 2) && tag === "StrokeColor" && !seenStroke) {
+          seenStroke = true;
+          cVal = null;
+          cAlpha = null;
+          cCs = null;
+          cIdx = null;
+          const resEnd2 = scanAttrs(str, ti, n, onColorAttr);
+          if (resEnd2 < 0) {
+            curObj.strokeColor = resolveColorValues(
+              cVal,
+              cAlpha,
+              cCs,
+              cIdx,
+              ctx.res,
+              ctx.defaultCs
+            );
+          } else {
+            const attrs = {};
+            if (cVal !== null) attrs.Value = cVal;
+            if (cAlpha !== null) attrs.Alpha = cAlpha;
+            if (cCs !== null) attrs.ColorSpace = cCs;
+            if (cIdx !== null) attrs.Index = cIdx;
+            miniRoot = { tag: rawTag, attrs, children: [], text: "" };
+            miniStack = [miniRoot];
+            miniKind = 2;
+            tagStack.push(rawTag);
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (objKind === 2 && tag === "CGTransform") {
+          tmpX = null;
+          tmpY = null;
+          const resEnd2 = scanAttrs(str, ti, n, onCgAttr);
+          if (resEnd2 > 0) {
+            tagStack.push(rawTag);
+            curCgPos = +(tmpX != null ? tmpX : null);
+            curCgCount = +(tmpY != null ? tmpY : null);
+            inCg = true;
+            seenGlyphs = false;
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (tag === "Clips" && !seenClips) {
+          seenClips = true;
+          curMiniAttrs = {};
+          const resEnd2 = scanAttrs(str, ti, n, onMiniAttr);
+          if (resEnd2 > 0) {
+            miniRoot = { tag: rawTag, attrs: curMiniAttrs, children: [], text: "" };
+            miniStack = [miniRoot];
+            miniKind = 3;
+            tagStack.push(rawTag);
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+      }
+      if (curObj && depth === objDepth + 1 && inCg && tag === "Glyphs" && !seenGlyphs) {
+        seenGlyphs = true;
+        const resEnd2 = scanAttrs(str, ti, n, null);
+        if (resEnd2 > 0) {
+          tagStack.push(rawTag);
+          collectingDepth = depth + 1;
+          collectingTarget = 4;
+          textBuf = "";
+        }
+        i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        continue;
+      }
+      const resEnd = scanAttrs(str, ti, n, null);
+      if (resEnd > 0) tagStack.push(rawTag);
+      i = resEnd < 0 ? -resEnd : resEnd;
+    }
+    if (!rootFound) throw new Error("XML 解析错误: 无根元素");
+    if (isUnit) return { boundary: unitBoundary, layers };
     return { pagePath, pageBox, templates, layers };
+  }
+  function registerLazyCompositeUnits(compSection, targetUnits, ctx) {
+    if (!compSection) return;
+    const n = compSection.length;
+    let pos = 0;
+    let tmpId = null;
+    const onAttr = (an, v) => {
+      if (an === "ID") tmpId = v;
+    };
+    while (pos < n) {
+      const lt = compSection.indexOf("<", pos);
+      if (lt < 0) break;
+      const c1 = compSection.charCodeAt(lt + 1);
+      if (c1 === 33) {
+        const close = compSection.startsWith("<![CDATA[", lt) ? "]]>" : compSection.startsWith("<!--", lt) ? "-->" : ">";
+        const end = compSection.indexOf(close, lt + 2);
+        pos = end < 0 ? n : end + close.length;
+        continue;
+      }
+      if (c1 === 63 || c1 === 47) {
+        const end = compSection.indexOf(">", lt + 2);
+        pos = end < 0 ? n : end + 1;
+        continue;
+      }
+      let ti = lt + 1;
+      while (ti < n) {
+        const cc = compSection.charCodeAt(ti);
+        if (cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+          break;
+        ti++;
+      }
+      const rawTag = compSection.slice(lt + 1, ti);
+      const colon = rawTag.indexOf(":");
+      const tag = colon >= 0 ? rawTag.slice(colon + 1) : rawTag;
+      if (tag !== "CompositeGraphicUnit") {
+        const resEnd2 = scanAttrs(compSection, ti, n, null);
+        pos = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        continue;
+      }
+      tmpId = null;
+      const resEnd = scanAttrs(compSection, ti, n, onAttr);
+      const unitId = tmpId;
+      if (resEnd < 0) {
+        pos = -resEnd;
+        if (unitId != null) {
+          const unitXml = compSection.slice(lt, pos);
+          Object.defineProperty(targetUnits, unitId, {
+            enumerable: true,
+            configurable: true,
+            get() {
+              const parsed = parseDirectXml(unitXml, "", ctx, true);
+              Object.defineProperty(targetUnits, unitId, {
+                value: parsed,
+                enumerable: true,
+                writable: true,
+                configurable: true
+              });
+              return parsed;
+            }
+          });
+        }
+        continue;
+      }
+      let search = resEnd;
+      let depth = 1;
+      let unitEnd = n;
+      while (search < n && depth > 0) {
+        const nlt = compSection.indexOf("<", search);
+        if (nlt < 0) break;
+        const nc1 = compSection.charCodeAt(nlt + 1);
+        if (nc1 === 33) {
+          const close = compSection.startsWith("<![CDATA[", nlt) ? "]]>" : compSection.startsWith("<!--", nlt) ? "-->" : ">";
+          const end = compSection.indexOf(close, nlt + 2);
+          search = end < 0 ? n : end + close.length;
+          continue;
+        }
+        if (nc1 === 63) {
+          const end = compSection.indexOf(">", nlt + 2);
+          search = end < 0 ? n : end + 1;
+          continue;
+        }
+        if (nc1 === 47) {
+          const gt = compSection.indexOf(">", nlt);
+          const end = gt < 0 ? n : gt + 1;
+          const closeRaw = compSection.slice(nlt + 2, gt < 0 ? n : gt).trim();
+          const ccColon = closeRaw.indexOf(":");
+          const closeTag = ccColon >= 0 ? closeRaw.slice(ccColon + 1) : closeRaw;
+          if (closeTag === "CompositeGraphicUnit") {
+            depth--;
+            if (depth === 0) {
+              unitEnd = end;
+              break;
+            }
+          }
+          search = end;
+          continue;
+        }
+        let nti = nlt + 1;
+        while (nti < n) {
+          const cc = compSection.charCodeAt(nti);
+          if (cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
+            break;
+          nti++;
+        }
+        const nRaw = compSection.slice(nlt + 1, nti);
+        const nCol = nRaw.indexOf(":");
+        const nTag = nCol >= 0 ? nRaw.slice(nCol + 1) : nRaw;
+        const nEnd = scanAttrs(compSection, nti, n, null);
+        if (nTag === "CompositeGraphicUnit" && nEnd > 0) depth++;
+        search = nEnd < 0 ? -nEnd : nEnd;
+      }
+      pos = unitEnd;
+      if (unitId != null) {
+        const unitXml = compSection.slice(lt, unitEnd);
+        Object.defineProperty(targetUnits, unitId, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            const parsed = parseDirectXml(unitXml, "", ctx, true);
+            Object.defineProperty(targetUnits, unitId, {
+              value: parsed,
+              enumerable: true,
+              writable: true,
+              configurable: true
+            });
+            return parsed;
+          }
+        });
+      }
+    }
+  }
+  function parsePageSync(pagePath, zip, ctx) {
+    ctx = normalizeCtx(ctx);
+    const xmlText = readEntryTextSync(zip, pagePath);
+    if (!xmlText) return { pagePath, pageBox: null, templates: [], layers: [] };
+    return parseDirectXml(xmlText, pagePath, ctx, false);
+  }
+  async function parsePage(pagePath, zip, ctx) {
+    return parsePageSync(pagePath, zip, ctx);
   }
   async function parseSealOfd(sealZipBytes) {
     try {
       const sealZip = await readZip(sealZipBytes);
-      const ofdXmlText = await readEntryText(sealZip, "OFD.xml");
+      const ofdXmlText = readEntryTextSync(sealZip, "OFD.xml");
       if (!ofdXmlText) return null;
       const ofdRoot = parseXml(ofdXmlText).documentElement;
       const version = attr(ofdRoot, "Version") || "";
@@ -3773,7 +5411,7 @@
       const docEle = child(docBody, "DocRoot");
       if (!docEle) return null;
       const docPath = text(docEle);
-      const docXmlText = await readEntryText(sealZip, docPath);
+      const docXmlText = readEntryTextSync(sealZip, docPath);
       if (!docXmlText) return null;
       const docRoot = parseXml(docXmlText).documentElement;
       let res = {
@@ -3799,7 +5437,7 @@
       const pageBaseLoc = attr(pageEl, "BaseLoc");
       if (!pageBaseLoc) return null;
       const pagePath = resolvePath(docPath, pageBaseLoc);
-      const page = await parsePage(pagePath, sealZip, {
+      const page = parsePageSync(pagePath, sealZip, {
         version,
         res,
         defaultCs: null
@@ -3815,73 +5453,61 @@
   var import_sm_crypto = __toESM(require_src());
 
   // ofd/core/seal.js
+  var _utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+  var _utf8Decoder2 = new TextDecoder("utf-8");
+  var _asciiDecoder = new TextDecoder("ascii");
+  var _latin1Decoder = new TextDecoder("latin1");
+  var _utf16beDecoder = new TextDecoder("utf-16be");
   function extractSealPicture(bytes) {
     if (!bytes || bytes.length < 10) return null;
-    const targets = [
-      { type: "ofd", bytes: [111, 102, 100] },
-      // "ofd"
-      { type: "png", bytes: [112, 110, 103] }
-      // "png"
-    ];
-    for (const target of targets) {
-      for (let i = 0; i < bytes.length - target.bytes.length; i++) {
-        let match = true;
-        for (let j = 0; j < target.bytes.length; j++) {
-          if (bytes[i + j] !== target.bytes[j]) {
-            match = false;
-            break;
-          }
+    let pngCandidate = null;
+    const limit = bytes.length - 3;
+    for (let i = 0; i < limit; i++) {
+      const b0 = bytes[i];
+      let isOfd = false;
+      if (b0 === 111 && bytes[i + 1] === 102 && bytes[i + 2] === 100) {
+        isOfd = true;
+      } else if (!pngCandidate && b0 === 112 && bytes[i + 1] === 110 && bytes[i + 2] === 103) {
+        isOfd = false;
+      } else {
+        continue;
+      }
+      let strTagOffset = -1;
+      if (i >= 2 && (bytes[i - 2] === 12 || bytes[i - 2] === 22) && bytes[i - 1] === 3) {
+        strTagOffset = i - 2;
+      } else if (i >= 4 && (bytes[i - 4] === 12 || bytes[i - 4] === 22) && bytes[i - 3] === 130 && (bytes[i - 2] << 8 | bytes[i - 1]) === 3) {
+        strTagOffset = i - 4;
+      }
+      if (strTagOffset < 0) continue;
+      let octOffset = i + 3;
+      while (octOffset < bytes.length && bytes[octOffset] !== 4) octOffset++;
+      if (octOffset >= bytes.length) continue;
+      octOffset++;
+      let octLen, octHeaderLen;
+      if (bytes[octOffset] < 128) {
+        octLen = bytes[octOffset];
+        octHeaderLen = 1;
+      } else {
+        const numBytes = bytes[octOffset] & 127;
+        if (numBytes < 1 || numBytes > 4) continue;
+        octLen = 0;
+        for (let j = 1; j <= numBytes; j++) {
+          octLen = octLen << 8 | bytes[octOffset + j];
         }
-        if (!match) continue;
-        let strTagOffset = -1;
-        let strContentStart = -1;
-        let strContentLen = -1;
-        if (i >= 2 && (bytes[i - 2] === 12 || bytes[i - 2] === 22) && bytes[i - 1] === target.bytes.length) {
-          strTagOffset = i - 2;
-          strContentStart = i;
-          strContentLen = target.bytes.length;
+        octHeaderLen = 1 + numBytes;
+      }
+      const octDataStart = octOffset + octHeaderLen;
+      if (octDataStart + octLen > bytes.length) continue;
+      const octData = bytes.subarray(octDataStart, octDataStart + octLen);
+      if (isOfd) {
+        if (octData[0] === 80 && octData[1] === 75) {
+          return { type: "ofd", data: octData };
         }
-        if (strTagOffset < 0 && i >= 4 && (bytes[i - 4] === 12 || bytes[i - 4] === 22) && bytes[i - 3] === 130) {
-          const len = bytes[i - 2] << 8 | bytes[i - 1];
-          if (len === target.bytes.length) {
-            strTagOffset = i - 4;
-            strContentStart = i;
-            strContentLen = target.bytes.length;
-          }
-        }
-        if (strTagOffset < 0) continue;
-        let octOffset = strContentStart + strContentLen;
-        while (octOffset < bytes.length && bytes[octOffset] !== 4)
-          octOffset++;
-        if (octOffset >= bytes.length) continue;
-        octOffset++;
-        let octLen, octHeaderLen;
-        if (bytes[octOffset] < 128) {
-          octLen = bytes[octOffset];
-          octHeaderLen = 1;
-        } else {
-          const numBytes = bytes[octOffset] & 127;
-          if (numBytes < 1 || numBytes > 4) continue;
-          octLen = 0;
-          for (let j = 1; j <= numBytes; j++) {
-            octLen = octLen << 8 | bytes[octOffset + j];
-          }
-          octHeaderLen = 1 + numBytes;
-        }
-        const octDataStart = octOffset + octHeaderLen;
-        if (octDataStart + octLen > bytes.length) continue;
-        const octData = bytes.subarray(octDataStart, octDataStart + octLen);
-        if (target.type === "ofd") {
-          if (octData[0] === 80 && octData[1] === 75) {
-            return { type: "ofd", data: octData };
-          }
-        } else if (target.type === "png") {
-          if (octData[0] === 137 && octData[1] === 80) {
-            return { type: "png", data: octData };
-          }
-        }
+      } else if (octData[0] === 137 && octData[1] === 80) {
+        pngCandidate = { type: "png", data: octData };
       }
     }
+    if (pngCandidate) return pngCandidate;
     return extractSealImageFallback(bytes);
   }
   function extractSealImageFallback(bytes) {
@@ -3912,7 +5538,7 @@
     let bestLen = 0;
     for (let i = 0; i < bytes.length - 3; i++) {
       if (bytes[i] !== 12) continue;
-      let lenByte = bytes[i + 1];
+      const lenByte = bytes[i + 1];
       let contentLen, headerLen;
       if (lenByte < 128) {
         contentLen = lenByte;
@@ -3931,7 +5557,7 @@
       if (contentStart + contentLen > bytes.length) continue;
       const strBytes = bytes.subarray(contentStart, contentStart + contentLen);
       try {
-        const str = new TextDecoder("utf-8", { fatal: true }).decode(strBytes);
+        const str = _utf8FatalDecoder.decode(strBytes);
         if (/[\u4e00-\u9fff]/.test(str) && str.length > bestLen) {
           bestStr = str;
           bestLen = str.length;
@@ -3965,20 +5591,27 @@
   }
   function decodeAscii(n) {
     try {
-      return new TextDecoder("ascii").decode(n.content);
+      return _asciiDecoder.decode(n.content);
+    } catch (e) {
+      return "";
+    }
+  }
+  function decodeUtf8Bytes(raw) {
+    try {
+      return _utf8Decoder2.decode(raw);
     } catch (e) {
       return "";
     }
   }
   function dirStrAt(bytes, p) {
     const tag = bytes[p];
-    let t = asn1LenAt(bytes, p + 1);
+    const t = asn1LenAt(bytes, p + 1);
     const raw = bytes.subarray(t.next, t.next + t.len);
     try {
-      if (tag === 12) return new TextDecoder("utf-8").decode(raw);
-      if (tag === 19) return new TextDecoder("ascii").decode(raw);
-      if (tag === 20) return new TextDecoder("latin1").decode(raw);
-      if (tag === 30) return new TextDecoder("utf-16be").decode(raw);
+      if (tag === 12) return _utf8Decoder2.decode(raw);
+      if (tag === 19) return _asciiDecoder.decode(raw);
+      if (tag === 20) return _latin1Decoder.decode(raw);
+      if (tag === 30) return _utf16beDecoder.decode(raw);
     } catch (e) {
       console.warn("[OFD] ASN.1 目录字符串解码失败", e);
     }
@@ -4028,7 +5661,7 @@
         if (cert[r] === 48) {
           const a = asn1LenAt(cert, r + 1);
           const aEnd = a.next + a.len;
-          let m = a.next;
+          const m = a.next;
           if (cert[m] === 6) {
             const o = asn1LenAt(cert, m + 1);
             const oid = oidDotStr(cert.subarray(o.next, o.next + o.len));
@@ -4096,14 +5729,8 @@
   }
 
   // ofd/core/asn1.js
-  function extractSignerName(bytes, sealName) {
-    if (!bytes || bytes.length < 20) return null;
-    let certs;
-    try {
-      certs = collectCerts(bytes);
-    } catch (e) {
-      return null;
-    }
+  function extractSignerNameFromCerts(certs, sealName) {
+    if (!certs || !certs.length) return null;
     const CN_OID = "2.5.4.3", O_OID = "2.5.4.10";
     for (const cert of certs) {
       let attrs;
@@ -4226,7 +5853,8 @@
       const pt = bits.content.subarray(skip, skip + 65);
       if (pt.length === 65 && pt[0] === 4) {
         let hex = "";
-        for (let i = 0; i < pt.length; i++) hex += ("0" + pt[i].toString(16)).slice(-2);
+        for (let i = 0; i < pt.length; i++)
+          hex += ("0" + pt[i].toString(16)).slice(-2);
         return hex;
       }
     }
@@ -4254,33 +5882,13 @@
       hex += ("0" + content[i].toString(16)).slice(-2);
     return BigInt("0x" + hex).toString();
   }
-  function extractSealAttrs(bytes) {
-    if (!bytes || bytes.length < 10) return null;
-    let root = null;
-    try {
-      root = parseTlvTree(bytes);
-    } catch (e) {
-      return null;
-    }
+  function extractSealAttrsFromTree(root) {
     if (!root) return null;
     let sealInfoSeq = null, sealSeqRef = null;
     const fallbackInts = [], fallbackGtimes = [];
     let fallbackNameNode = null, fallbackNameLen = 0;
     function isIa5(n, val) {
-      return n && (n.tag === 22 || n.tag === 19) && n.content && (() => {
-        try {
-          return new TextDecoder("ascii").decode(n.content) === val;
-        } catch (e) {
-          return false;
-        }
-      })();
-    }
-    function decodeUtf8(n) {
-      try {
-        return new TextDecoder("utf-8").decode(n.content);
-      } catch (e) {
-        return "";
-      }
+      return n && (n.tag === 22 || n.tag === 19) && n.content && decodeAscii(n) === val;
     }
     (function walk(node) {
       if (sealInfoSeq && fallbackInts.length && fallbackGtimes.length && fallbackNameNode)
@@ -4291,7 +5899,7 @@
           const s = decodeAscii(node);
           if (s) fallbackGtimes.push(s);
         } else if (node.tag === 12) {
-          const s = decodeUtf8(node);
+          const s = decodeUtf8Bytes(node.content);
           if (s && /[\u4e00-\u9fff]/.test(s) && s.length > fallbackNameLen) {
             fallbackNameNode = node;
             fallbackNameLen = s.length;
@@ -4329,7 +5937,7 @@
       const ic = sealInfoSeq.children;
       if (ic.length >= 2) {
         if (ic[0].tag === 2) attrs.type = asn1IntToStr(ic[0].content);
-        if (ic[1].tag === 12) attrs.name = decodeUtf8(ic[1]);
+        if (ic[1].tag === 12) attrs.name = decodeUtf8Bytes(ic[1].content);
       }
       const gtimes = ic.filter((c) => c.tag === 24).map(decodeAscii);
       if (gtimes.length) attrs.createTime = gtimes[0];
@@ -4339,7 +5947,7 @@
     if (!attrs.id && fallbackInts.length)
       attrs.id = asn1IntToStr(fallbackInts[0].content);
     if (!attrs.name && fallbackNameNode) {
-      attrs.name = decodeUtf8(fallbackNameNode);
+      attrs.name = decodeUtf8Bytes(fallbackNameNode.content);
       if (!attrs.type) {
         const container = fallbackNameNode.parent;
         if (container) {
@@ -4400,7 +6008,7 @@
       String(sig.signaturePath || "").replace(/^\//, ""),
       sig.signedValuePath
     );
-    const raw = await readEntry(ofd.zip, svPath);
+    const raw = readEntrySync(ofd.zip, svPath);
     if (!raw) return { state: "unknown", message: "签名值文件缺失" };
     const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
     const blocks = parseSesSignBlocks(bytes);
@@ -4448,7 +6056,7 @@
     const failed = [];
     for (const ref of sig.references) {
       if (!ref.fileRef || !ref.checkValue) continue;
-      const data = await readEntry(ofd.zip, ref.fileRef.replace(/^\//, ""));
+      const data = readEntrySync(ofd.zip, ref.fileRef.replace(/^\//, ""));
       if (!data) {
         failed.push(ref.fileRef + "（文件缺失）");
         continue;
@@ -4565,7 +6173,7 @@
   async function parseAnnotations(annotationsPath, zip, ctx) {
     ctx = ctx || {};
     const stamps = [];
-    const annotsXmlText = await readEntryText(zip, annotationsPath);
+    const annotsXmlText = readEntryTextSync(zip, annotationsPath);
     if (!annotsXmlText) return stamps;
     const annotsRoot = parseXml(annotsXmlText).documentElement;
     for (const pa of children(annotsRoot, "Page")) {
@@ -4574,7 +6182,7 @@
       const fileLoc = fileLocEl ? text(fileLocEl) : attr(pa, "FileLoc");
       if (!fileLoc) continue;
       const annotPath = resolvePath(annotationsPath, fileLoc);
-      const annotXmlText = await readEntryText(zip, annotPath);
+      const annotXmlText = readEntryTextSync(zip, annotPath);
       if (!annotXmlText) continue;
       const annotRoot = parseXml(annotXmlText).documentElement;
       for (const annot of children(annotRoot, "Annot")) {
@@ -4722,15 +6330,16 @@
   async function parseSignatures(signaturesPath, zip) {
     const stamps = [];
     const signatures = [];
-    const sigsXmlText = await readEntryText(zip, signaturesPath);
+    const sigsXmlText = readEntryTextSync(zip, signaturesPath);
     if (!sigsXmlText) return { stamps, signatures };
     const sigsRoot = parseXml(sigsXmlText).documentElement;
     for (const sig of children(sigsRoot, "Signature")) {
       const sigBaseLoc = attr(sig, "BaseLoc");
       if (!sigBaseLoc) continue;
       const sigPath = resolvePath(signaturesPath, sigBaseLoc);
-      const sigXmlText = await readEntryText(zip, sigPath);
-      if (!sigXmlText) continue;
+      const sigRaw = readEntrySync(zip, sigPath);
+      if (!sigRaw) continue;
+      const sigXmlText = new TextDecoder("utf-8").decode(sigRaw);
       const sigRoot = parseXml(sigXmlText).documentElement;
       const signedInfo = child(sigRoot, "SignedInfo");
       let provider = "";
@@ -4759,17 +6368,14 @@
         }
       }
       let signatureDigest = "";
-      const sigRaw = await readEntry(zip, sigPath);
-      if (sigRaw) {
-        try {
-          const d = await hashBytes(sigRaw, "SM3");
-          let hex = "";
-          for (let i = 0; i < d.length; i++)
-            hex += ("0" + d[i].toString(16)).slice(-2);
-          signatureDigest = hex;
-        } catch (e) {
-          signatureDigest = "";
-        }
+      try {
+        const d = await hashBytes(sigRaw, "SM3");
+        let hex = "";
+        for (let i = 0; i < d.length; i++)
+          hex += ("0" + d[i].toString(16)).slice(-2);
+        signatureDigest = hex;
+      } catch (e) {
+        signatureDigest = "";
       }
       let sealDataUrl = null;
       let sealOfd = null;
@@ -4778,7 +6384,7 @@
         const sealBaseLoc = text(child(sealEl, "BaseLoc"));
         if (sealBaseLoc) {
           const sealPath = resolvePath(sigPath, sealBaseLoc);
-          const sealBytes = await readEntry(zip, sealPath);
+          const sealBytes = readEntrySync(zip, sealPath);
           if (sealBytes) {
             const pic = extractSealPicture(sealBytes);
             if (pic) {
@@ -4799,7 +6405,7 @@
       if (signedValue) {
         signedValuePath = text(signedValue);
         if (signedValuePath)
-          svBytes = await readEntry(zip, resolvePath(sigPath, signedValuePath));
+          svBytes = readEntrySync(zip, resolvePath(sigPath, signedValuePath));
       }
       if (!sealDataUrl && !sealOfd && svBytes) {
         const pic = extractSealPicture(svBytes);
@@ -4815,14 +6421,27 @@
       }
       let sealName = null;
       let signerName = null;
+      let certs = null;
+      let svTree = null;
       if (svBytes) {
         sealName = extractSealName(svBytes);
-        signerName = extractSignerName(svBytes, sealName);
+        try {
+          certs = collectCerts(svBytes);
+          signerName = extractSignerNameFromCerts(certs, sealName);
+        } catch (e) {
+          certs = [];
+        }
+        if (svBytes.length >= 10) {
+          try {
+            svTree = parseTlvTree(svBytes);
+          } catch (e) {
+            svTree = null;
+          }
+        }
       }
       const signatureValueHex = svBytes ? extractSignatureValue(svBytes) : "";
-      if ((!signTime || !signatureMethod) && svBytes) {
+      if ((!signTime || !signatureMethod) && svTree) {
         try {
-          const svTree = parseTlvTree(svBytes);
           const tsRe = /^\d{14}Z$/;
           const signAlgRe = /^(1\.2\.156\.10197\.1\.501|1\.2\.840\.113549\.1\.1\.\d+|1\.2\.840\.10045\.4\.3)$/;
           (function find2(node) {
@@ -4879,8 +6498,8 @@
           if (pageRef && boundary) positions.push({ pageRef, boundary });
         }
       }
-      const sealAttrs = svBytes ? extractSealAttrs(svBytes) : null;
-      const certValidity = svBytes ? collectCerts(svBytes).map(extractCertValidity).filter(Boolean) : [];
+      const sealAttrs = svTree ? extractSealAttrsFromTree(svTree) : null;
+      const certValidity = certs ? certs.map(extractCertValidity).filter(Boolean) : [];
       signatures.push({
         id: attr(sig, "ID") || "",
         signer: signerName || sealName || provider || "",
@@ -5017,12 +6636,18 @@
     }
     return false;
   }
+  var _fontFamilyCache = /* @__PURE__ */ new Map();
   function mapFontFamily(fontName, fontId) {
+    const cacheKey = (fontId || "") + "\0" + (fontName || "");
+    const cached = _fontFamilyCache.get(cacheKey);
+    if (cached !== void 0) return cached;
     const v = splitFontVariant(fontName);
     const base = v.base || fontName;
     const familyName = uniqueFamily(fontId, base);
     if ((hasEmbeddedFont(fontName, fontId) || hasEmbeddedFont(base, fontId)) && embeddedLoaded.has(familyName)) {
-      return { family: '"' + cssFontName(familyName) + '",sans-serif', weight: v.weight, style: v.style, embedded: true, key: familyName };
+      const res2 = { family: '"' + cssFontName(familyName) + '",sans-serif', weight: v.weight, style: v.style, embedded: true, key: familyName };
+      _fontFamilyCache.set(cacheKey, res2);
+      return res2;
     }
     let family = builtinFontStack(base) || builtinFontStack(fontName);
     if (!family && localFontAvailable(base))
@@ -5031,7 +6656,9 @@
       ensureFontLoaded(familyName, fontId);
       family = '"' + cssFontName(familyName) + '",sans-serif';
     }
-    return { family, weight: v.weight, style: v.style, embedded: false, key: familyName };
+    const res = { family, weight: v.weight, style: v.style, embedded: false, key: familyName };
+    _fontFamilyCache.set(cacheKey, res);
+    return res;
   }
   var fontBase = "";
   var FONT_EXTS = ["ttf", "otf", "woff2"];
@@ -5061,7 +6688,10 @@
     if (fontLoadCache.has(familyName)) return fontLoadCache.get(familyName);
     const p = loadFontFace(familyName, fontId).then(
       (ok) => {
-        if (ok) embeddedLoaded.add(familyName);
+        if (ok) {
+          embeddedLoaded.add(familyName);
+          _fontFamilyCache.clear();
+        }
         return ok;
       },
       () => false
@@ -5152,11 +6782,9 @@
       fontCmapCache.set(fontName, /* @__PURE__ */ new Map());
     }
   }
-  function hasGlyphFor(fontName, codePoint) {
+  function getFontCmap(fontName) {
     const cm = fontCmapCache.get(fontName);
-    if (!cm) return true;
-    if (!cm.size) return true;
-    return cm.has(codePoint);
+    return cm && cm.size ? cm : null;
   }
   async function loadFontFace(familyName, fontId) {
     if (typeof FontFace === "undefined" || typeof document === "undefined" || !document.fonts)
@@ -5185,7 +6813,7 @@
     if (emb && emb._zip && emb.fontFile) {
       try {
         const fontPath = resolvePath(emb.baseDir + "/_.x", emb.fontFile);
-        const bytes = await readEntry(emb._zip, fontPath);
+        const bytes = readEntrySync(emb._zip, fontPath);
         if (bytes) {
           const face = new FontFace(familyName, bytes);
           await face.load();
@@ -5231,11 +6859,17 @@
     return loaded;
   }
   var fontIndexCache = null;
+  var _fontCacheEpoch = 1;
+  function getFontCacheEpoch() {
+    return _fontCacheEpoch;
+  }
   function resetFontCaches() {
+    _fontCacheEpoch++;
     embeddedFontMap.clear();
     embeddedLoaded.clear();
     fontLoadCache.clear();
     fontCmapCache.clear();
+    _fontFamilyCache.clear();
     fontIndexCache = null;
     if (typeof document !== "undefined" && document.fonts) {
       try {
@@ -5333,7 +6967,7 @@
   // ofd/core/document.js
   async function parseDocument(zip) {
     mark("解析 OFD.xml", "load");
-    const ofdXmlText = await readEntryText(zip, "OFD.xml");
+    const ofdXmlText = readEntryTextSync(zip, "OFD.xml");
     if (!ofdXmlText) throw new Error("OFD.xml 不存在");
     const ofdRoot = parseXml(ofdXmlText).documentElement;
     const version = attr(ofdRoot, "Version") || "";
@@ -5366,7 +7000,7 @@
     }
     const docRootEl = child(docBody, "DocRoot");
     const docPath = resolvePath("OFD.xml", text(docRootEl));
-    const docXmlText = await readEntryText(zip, docPath);
+    const docXmlText = readEntryTextSync(zip, docPath);
     if (!docXmlText) throw new Error("Document.xml 不存在: " + docPath);
     const docRoot = parseXml(docXmlText).documentElement;
     mark("解析 Document.xml", "load");
@@ -5390,28 +7024,24 @@
     };
     const publicRes = child(common, "PublicRes");
     const documentRes = child(common, "DocumentRes");
-    let pubResPath = null;
-    let docResPath = null;
+    let pubComp = null;
+    let docResComp = null;
     if (publicRes) {
-      pubResPath = resolvePath(docPath, text(publicRes));
-      mergeRes(res, await parseRes(pubResPath, zip, defaultCs));
+      const pubResPath = resolvePath(docPath, text(publicRes));
+      const parsed = await parseResWithRoot(pubResPath, zip, defaultCs);
+      mergeRes(res, parsed.res);
+      pubComp = parsed.compSection;
     }
     if (documentRes) {
-      docResPath = resolvePath(docPath, text(documentRes));
-      mergeRes(res, await parseRes(docResPath, zip, defaultCs));
+      const docResPath = resolvePath(docPath, text(documentRes));
+      const parsed = await parseResWithRoot(docResPath, zip, defaultCs);
+      mergeRes(res, parsed.res);
+      docResComp = parsed.compSection;
     }
     const allCompositeUnits = {};
     const parseCtx = { version, res, defaultCs };
-    if (pubResPath)
-      Object.assign(
-        allCompositeUnits,
-        await parseCompositeUnits(pubResPath, zip, parseCtx)
-      );
-    if (docResPath)
-      Object.assign(
-        allCompositeUnits,
-        await parseCompositeUnits(docResPath, zip, parseCtx)
-      );
+    if (pubComp) registerLazyCompositeUnits(pubComp, allCompositeUnits, parseCtx);
+    if (docResComp) registerLazyCompositeUnits(docResComp, allCompositeUnits, parseCtx);
     res.compositeUnits = allCompositeUnits;
     resetFontCaches();
     for (const id in res.fonts) {
@@ -5466,7 +7096,7 @@
     } else {
       const outlinePath = resolvePath(docPath, "Document_Structure.xml");
       try {
-        const outlineText = await readEntryText(zip, outlinePath);
+        const outlineText = readEntryTextSync(zip, outlinePath);
         if (outlineText) outlines = parseOutlineFromXml(outlineText, pages);
       } catch (e) {
         console.warn("[OFD] 解析目录大纲失败：" + outlinePath, e);
@@ -5499,11 +7129,12 @@
   // ofd/core/image.js
   var TIFF_TYPE_SIZE = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
   var TIFF_MAX_PIXELS = 32 * 1e3 * 1e3;
-  var TIFF_MAX_BMP_BYTES = 160 * 1024 * 1024;
+  var TIFF_MAX_BMP_BYTES = 160 * 1e3 * 1e3;
+  var TIFF_MAX_BMP_BYTES_EXACT = 160 * 1024 * 1024;
   function parseTiffTags(bytes) {
     const le = bytes[0] === 73 && bytes[1] === 73;
     const u16 = (o) => le ? bytes[o] | bytes[o + 1] << 8 : bytes[o] << 8 | bytes[o + 1];
-    const u32 = (o) => le ? bytes[o] | bytes[o + 1] << 8 | bytes[o + 2] << 16 | bytes[o + 3] << 24 : bytes[o] << 24 | bytes[o + 1] << 16 | bytes[o + 2] << 8 | bytes[o + 3];
+    const u32 = (o) => le ? (bytes[o] | bytes[o + 1] << 8 | bytes[o + 2] << 16 | bytes[o + 3] << 24) >>> 0 : (bytes[o] << 24 | bytes[o + 1] << 16 | bytes[o + 2] << 8 | bytes[o + 3]) >>> 0;
     if (bytes.length < 8 || u16(2) !== 42) return null;
     const ifd = u32(4);
     if (ifd + 2 > bytes.length) return null;
@@ -5530,42 +7161,85 @@
     }
     return tags;
   }
+  var _lzwPrefix = new Int32Array(4096);
+  var _lzwSuffix = new Uint8Array(4096);
+  var _lzwFirst = new Uint8Array(4096);
+  var _lzwStack = new Uint8Array(4096);
   function tiffLzwDecode(data, maxOut) {
-    const out = [];
-    const dict = new Array(4096);
-    let bitPos = 0, codeWidth = 9, next = 258, prev = null;
+    const dataLen = data.length;
+    const out = new Uint8Array(maxOut);
+    let outPos = 0;
+    const prefix = _lzwPrefix;
+    const suffix = _lzwSuffix;
+    const first = _lzwFirst;
+    const stack = _lzwStack;
+    for (let i = 0; i < 256; i++) {
+      prefix[i] = -1;
+      suffix[i] = i;
+      first[i] = i;
+    }
+    let bytePos = 0;
+    let bitBuf = 0;
+    let bitCnt = 0;
+    let codeWidth = 9;
+    let mask = 511;
+    let next = 258;
+    let prev = -1;
     for (; ; ) {
-      if (bitPos + codeWidth > data.length * 8) break;
-      let code = 0;
-      for (let i = 0; i < codeWidth; i++) {
-        code = code << 1 | data[bitPos + i >> 3] >> 7 - (bitPos + i & 7) & 1;
+      while (bitCnt < codeWidth) {
+        if (bytePos >= dataLen) return outPos === maxOut ? out : out.subarray(0, outPos);
+        bitBuf = bitBuf << 8 | data[bytePos++];
+        bitCnt += 8;
       }
-      bitPos += codeWidth;
+      const code = bitBuf >>> bitCnt - codeWidth & mask;
+      bitCnt -= codeWidth;
       if (code === 256) {
         next = 258;
         codeWidth = 9;
-        prev = null;
+        mask = 511;
+        prev = -1;
         continue;
       }
       if (code === 257) break;
-      let entry;
-      if (code <= 255) entry = [code];
-      else if (code < next) entry = dict[code];
-      else if (code === next && prev) entry = prev.concat(prev[0]);
-      else break;
-      for (let j = 0; j < entry.length; j++) {
-        if (maxOut && out.length >= maxOut) return null;
-        out.push(entry[j]);
+      let sp = 0;
+      let cur;
+      if (code < next) {
+        cur = code;
+      } else if (code === next && prev >= 0) {
+        stack[sp++] = first[prev];
+        cur = prev;
+      } else {
+        break;
       }
-      if (prev) {
-        dict[next++] = prev.concat(entry[0]);
-        if (codeWidth === 9 && next >= 511) codeWidth = 10;
-        else if (codeWidth === 10 && next >= 1023) codeWidth = 11;
-        else if (codeWidth === 11 && next >= 2047) codeWidth = 12;
+      while (cur >= 256) {
+        stack[sp++] = suffix[cur];
+        cur = prefix[cur];
       }
-      prev = entry;
+      const headChar = cur;
+      stack[sp++] = headChar;
+      if (outPos + sp > maxOut) return null;
+      for (let k = sp - 1; k >= 0; k--) {
+        out[outPos++] = stack[k];
+      }
+      if (prev >= 0 && next < 4096) {
+        prefix[next] = prev;
+        suffix[next] = headChar;
+        first[next] = first[prev];
+        next++;
+        if (codeWidth === 9 && next >= 511) {
+          codeWidth = 10;
+          mask = 1023;
+        } else if (codeWidth === 10 && next >= 1023) {
+          codeWidth = 11;
+          mask = 2047;
+        } else if (codeWidth === 11 && next >= 2047) {
+          codeWidth = 12;
+          mask = 4095;
+        }
+      }
+      prev = code;
     }
-    return out;
+    return outPos === maxOut ? out : out.subarray(0, outPos);
   }
   function tiffToBmpDataUrl(bytes) {
     const tags = parseTiffTags(bytes);
@@ -5589,11 +7263,8 @@
     const photo = tags[262] ? tags[262].vals[0] : 1;
     const planar = tags[284] ? tags[284].vals[0] : 1;
     if (planar !== 1) return null;
-    let rowsPerStrip = Math.floor(
-      tags[278] ? tags[278].vals[0] : h
-    );
-    if (!Number.isInteger(rowsPerStrip) || rowsPerStrip <= 0)
-      rowsPerStrip = h;
+    let rowsPerStrip = Math.floor(tags[278] ? tags[278].vals[0] : h);
+    if (!Number.isInteger(rowsPerStrip) || rowsPerStrip <= 0) rowsPerStrip = h;
     const offsets = tags[273] ? tags[273].vals : [];
     const counts = tags[279] ? tags[279].vals : [];
     if (!offsets.length || !counts.length) return null;
@@ -5602,13 +7273,24 @@
     const rowBytes = w * spp;
     const rowSize = Math.floor((w * 24 + 31) / 32) * 4;
     const dataSize = rowSize * h;
-    if (54 + dataSize > TIFF_MAX_BMP_BYTES) {
+    if (54 + dataSize > TIFF_MAX_BMP_BYTES_EXACT) {
       console.warn(
         "[OFD] TIFF 解码后体积过大，已跳过：" + (54 + dataSize) + " 字节"
       );
       return null;
     }
-    const rgb = new Uint8Array(w * h * 3);
+    const buf = new Uint8Array(54 + dataSize);
+    buf[0] = 66;
+    buf[1] = 77;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(2, buf.length, true);
+    dv.setUint32(10, 54, true);
+    dv.setUint32(14, 40, true);
+    dv.setInt32(18, w, true);
+    dv.setInt32(22, h, true);
+    dv.setUint16(26, 1, true);
+    dv.setUint16(28, 24, true);
+    dv.setUint32(34, dataSize, true);
     const stripCount = Math.min(offsets.length, counts.length);
     for (let s = 0; s < stripCount; s++) {
       const rowsThis = Math.min(rowsPerStrip, h - s * rowsPerStrip);
@@ -5618,7 +7300,7 @@
       if (off < 0 || cnt <= 0 || off + cnt > bytes.length) continue;
       const raw = bytes.subarray(off, off + cnt);
       const maxOut = rowBytes * rowsThis;
-      const px = comp === 5 ? tiffLzwDecode(raw, maxOut) : Array.prototype.slice.call(raw);
+      const px = comp === 5 ? tiffLzwDecode(raw, maxOut) : predictor === 2 ? new Uint8Array(raw) : raw;
       if (!px || px.length < maxOut) continue;
       if (predictor === 2) {
         for (let r = 0; r < rowsThis; r++) {
@@ -5632,9 +7314,10 @@
       }
       for (let r = 0; r < rowsThis; r++) {
         const y = s * rowsPerStrip + r;
-        const srcOff = r * rowBytes, dstOff = y * w * 3;
+        const srcOff = r * rowBytes;
+        let o = 54 + (h - 1 - y) * rowSize;
         for (let x = 0; x < w; x++) {
-          const p = srcOff + x * spp, d = dstOff + x * 3;
+          const p = srcOff + x * spp;
           let cr, cg, cb;
           if (photo === 2) {
             cr = px[p];
@@ -5651,47 +7334,26 @@
           }
           if (spp >= 4 && px[p + 3] < 255) {
             const a = px[p + 3] / 255;
-            cr = cr * a + 255 * (1 - a);
-            cg = cg * a + 255 * (1 - a);
-            cb = cb * a + 255 * (1 - a);
+            const inv = 255 * (1 - a);
+            cr = cr * a + inv;
+            cg = cg * a + inv;
+            cb = cb * a + inv;
           }
-          rgb[d] = cr;
-          rgb[d + 1] = cg;
-          rgb[d + 2] = cb;
+          buf[o++] = cb;
+          buf[o++] = cg;
+          buf[o++] = cr;
         }
       }
     }
-    const buf = new Uint8Array(54 + dataSize);
-    buf[0] = 66;
-    buf[1] = 77;
-    const dv = new DataView(buf.buffer);
-    dv.setUint32(2, buf.length, true);
-    dv.setUint32(10, 54, true);
-    dv.setUint32(14, 40, true);
-    dv.setInt32(18, w, true);
-    dv.setInt32(22, h, true);
-    dv.setUint16(26, 1, true);
-    dv.setUint16(28, 24, true);
-    dv.setUint32(34, dataSize, true);
-    let o = 54;
-    for (let y = h - 1; y >= 0; y--) {
-      const srcOff = y * w * 3;
-      for (let x = 0; x < w; x++) {
-        buf[o++] = rgb[srcOff + x * 3 + 2];
-        buf[o++] = rgb[srcOff + x * 3 + 1];
-        buf[o++] = rgb[srcOff + x * 3];
-      }
-      o += rowSize - w * 3;
-    }
     return "data:image/bmp;base64," + bytesToBase64(buf);
   }
-  async function ensureImageDataUrl(mm) {
+  function ensureImageDataUrlSync(mm) {
     if (!mm || !mm.mediaFile || mm.dataUrl) return mm && mm.dataUrl;
     const zip = mm._zip;
     if (!zip) return null;
     try {
       const imgPath = resolvePath(mm.baseDir + "/_.x", mm.mediaFile);
-      const bytes = await readEntry(zip, imgPath);
+      const bytes = readEntrySync(zip, imgPath);
       if (bytes) {
         const ext = (mm.mediaFile.match(/\.[^./]+$/) || [""])[0].slice(1);
         const fmt = (mm.format || ext || "").toUpperCase();
@@ -5711,49 +7373,97 @@
   // ofd/display/svg.js
   var ABBR_PATH_CACHE_MAX = 4096;
   var abbrPathCache = new LRUCache(ABBR_PATH_CACHE_MAX);
-  function abbreviatedToSvgPath(abbr) {
-    if (!abbr) return "";
-    if (abbrPathCache.has(abbr)) return abbrPathCache.get(abbr);
-    const tokens = abbr.trim().split(/\s+/);
-    const numRe = /^[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?$/;
-    let d = "";
-    let i = 0;
-    while (i < tokens.length) {
-      const t = tokens[i];
-      if (!t) {
+  function isNumSlice(s, start, end) {
+    let i = start;
+    if (i >= end) return false;
+    let cc = s.charCodeAt(i);
+    if (cc === 43 || cc === 45) {
+      i++;
+      if (i >= end) return false;
+    }
+    let hasDigit = false;
+    while (i < end) {
+      cc = s.charCodeAt(i);
+      if (cc >= 48 && cc <= 57) {
+        hasDigit = true;
         i++;
-        continue;
-      }
-      const cmd = t[0];
-      if (cmd === "C" && t.length === 1) {
-        d += "Z ";
-        i++;
-        continue;
-      }
-      if ("MLQBAS".indexOf(cmd) >= 0) {
-        const svgCmd = cmd === "B" ? "C" : cmd === "S" ? "M" : cmd;
-        d += svgCmd;
-        i++;
-        while (i < tokens.length && numRe.test(tokens[i])) {
-          d += " " + tokens[i];
+      } else break;
+    }
+    if (i < end && s.charCodeAt(i) === 46) {
+      i++;
+      while (i < end) {
+        cc = s.charCodeAt(i);
+        if (cc >= 48 && cc <= 57) {
+          hasDigit = true;
           i++;
-        }
-        d += " ";
-      } else if (numRe.test(t)) {
-        i++;
-      } else {
-        i++;
+        } else break;
       }
     }
-    d = d.trim();
+    if (!hasDigit) return false;
+    if (i < end) {
+      cc = s.charCodeAt(i);
+      if (cc === 101 || cc === 69) {
+        i++;
+        if (i < end) {
+          cc = s.charCodeAt(i);
+          if (cc === 43 || cc === 45) i++;
+        }
+        if (i >= end) return false;
+        let expDigit = false;
+        while (i < end) {
+          cc = s.charCodeAt(i);
+          if (cc >= 48 && cc <= 57) {
+            expDigit = true;
+            i++;
+          } else return false;
+        }
+        if (!expDigit) return false;
+      } else {
+        return false;
+      }
+    }
+    return i === end;
+  }
+  function abbreviatedToSvgPath(abbr) {
+    if (!abbr) return "";
+    const cached = abbrPathCache.get(abbr);
+    if (cached !== void 0) return cached;
+    const n = abbr.length;
+    const out = [];
+    let i = 0;
+    let inCmd = false;
+    while (i < n) {
+      while (i < n && abbr.charCodeAt(i) <= 32) i++;
+      if (i >= n) break;
+      const tokStart = i;
+      while (i < n && abbr.charCodeAt(i) > 32) i++;
+      const tokLen = i - tokStart;
+      const c0 = abbr.charCodeAt(tokStart);
+      if (c0 === 67 && tokLen === 1) {
+        out.push("Z");
+        inCmd = false;
+      } else if (c0 === 77 || c0 === 76 || c0 === 81 || c0 === 66 || c0 === 65 || c0 === 83) {
+        out.push(
+          c0 === 66 ? "C" : c0 === 83 ? "M" : c0 === 77 ? "M" : c0 === 76 ? "L" : c0 === 81 ? "Q" : "A"
+        );
+        inCmd = true;
+      } else if (inCmd && isNumSlice(abbr, tokStart, i)) {
+        out.push(abbr.slice(tokStart, i));
+      } else {
+        inCmd = false;
+      }
+    }
+    const d = out.join(" ");
     abbrPathCache.set(abbr, d);
     return d;
   }
   var DASH_TOKEN_RE = /^[-+]?(?:\d*\.?\d+)(?:[eE][-+]?\d+)?$/;
   function safeDashPattern(value) {
-    const tokens = String(value || "").trim().split(/[\s,]+/);
+    if (!value) return "";
+    const tokens = String(value).trim().split(/[\s,]+/);
     if (!tokens.length || !tokens[0]) return "";
-    for (const t of tokens) if (!DASH_TOKEN_RE.test(t)) return "";
+    for (let i = 0; i < tokens.length; i++)
+      if (!DASH_TOKEN_RE.test(tokens[i])) return "";
     return tokens.join(" ");
   }
   var _gradSeq = 0;
@@ -5866,10 +7576,11 @@
         attrs += ` stroke="${colorToCss(strokeColor || fillColor || { r: 0, g: 0, b: 0, a: 1 })}"`;
       }
       attrs += ` stroke-width="${lineWidth}"`;
-      const dash = safeDashPattern(
-        obj.dash != null && obj.dash !== "" ? obj.dash : dp && dp.dashPattern
-      );
-      if (dash) attrs += ` stroke-dasharray="${dash}"`;
+      const dashRaw = obj.dash != null && obj.dash !== "" ? obj.dash : dp && dp.dashPattern;
+      if (dashRaw) {
+        const dash = safeDashPattern(dashRaw);
+        if (dash) attrs += ` stroke-dasharray="${dash}"`;
+      }
       if (dp) {
         const cap = LINE_CAPS[+dp.cap];
         if (cap) attrs += ` stroke-linecap="${cap}"`;
@@ -5886,6 +7597,114 @@
       inner: `${defs.length ? `<defs>${defs.join("")}</defs>` : ""}<path d="${d}"${attrs}/>`
     };
   }
+  function hasSurrogatePair(s) {
+    for (let i = 0; i < s.length; i++) {
+      const cc = s.charCodeAt(i);
+      if (cc >= 55296 && cc <= 56319) return true;
+    }
+    return false;
+  }
+  function buildTextCodeParts(tc, ox0, oy0, hScale, readDirection, charDirection, cmap, glyphMap) {
+    const txt = tc.text;
+    if (!txt) return "";
+    const isBmp = !hasSurrogatePair(txt);
+    const chars = isBmp ? null : Array.from(txt);
+    const charLen = isBmp ? txt.length : chars.length;
+    const dxArr = tc.deltaX ? expandDelta(tc.deltaX) : null;
+    const dyArr = tc.deltaY ? expandDelta(tc.deltaY) : null;
+    const dxLen = dxArr ? dxArr.length : 0;
+    const dyLen = dyArr ? dyArr.length : 0;
+    let draw = null;
+    let anySkip = false;
+    if (cmap) {
+      const codeStart = tc.codeStart || 0;
+      draw = new Array(charLen);
+      for (let i = 0; i < charLen; i++) {
+        const cp = isBmp ? txt.charCodeAt(i) : chars[i].codePointAt(0);
+        let ok = true;
+        if (!cmap.has(cp)) {
+          const gid = glyphMap ? glyphMap[codeStart + i] : void 0;
+          const isPlaceholder = gid === void 0 || gid === 1;
+          ok = !isPlaceholder;
+        }
+        draw[i] = ok;
+        if (!ok) anySkip = true;
+      }
+    }
+    const vertical = readDirection === 90 || readDirection === 270;
+    const rot = charDirection && charDirection % 360 ? charDirection : vertical ? readDirection : 0;
+    const invHScale = hScale !== 1 ? 1 / hScale : 1;
+    if (vertical) {
+      let ox2 = ox0, oy2 = oy0;
+      let s2 = "";
+      for (let i = 0; i < charLen; i++) {
+        const xStr = (hScale !== 1 ? ox2 * invHScale : ox2).toFixed(4);
+        const yStr = oy2.toFixed(4);
+        if (!draw || draw[i]) {
+          const ch = isBmp ? txt[i] : chars[i];
+          s2 += `<tspan x="${xStr}" y="${yStr}"${rot ? ` transform="rotate(${rot} ${xStr} ${yStr})"` : ""}>${escapeXml(ch)}</tspan>`;
+        }
+        if (i < dxLen) ox2 += dxArr[i];
+        if (i < dyLen) oy2 += dyArr[i];
+      }
+      return s2;
+    }
+    let rtlPos = null;
+    if (readDirection === 180) {
+      let total = 0;
+      for (let i = 0; i < dxLen && i < charLen; i++) total += dxArr[i];
+      rtlPos = new Array(charLen);
+      let prefix = 0;
+      for (let i = 0; i < charLen; i++) {
+        if (i < dxLen) prefix += dxArr[i];
+        rtlPos[i] = ox0 + total - prefix;
+      }
+    }
+    if (!anySkip && !rot) {
+      const xsArr = new Array(charLen);
+      let ox2 = ox0;
+      if (hScale === 1 && !rtlPos) {
+        for (let i = 0; i < charLen; i++) {
+          xsArr[i] = ox2.toFixed(4);
+          if (i < dxLen) ox2 += dxArr[i];
+        }
+      } else {
+        for (let i = 0; i < charLen; i++) {
+          const x = rtlPos ? rtlPos[i] : ox2;
+          xsArr[i] = (hScale !== 1 ? x / hScale : x).toFixed(4);
+          if (i < dxLen) ox2 += dxArr[i];
+        }
+      }
+      let ys;
+      if (!dyLen) {
+        const yStr = oy0.toFixed(4);
+        ys = charLen === 1 ? yStr : (yStr + " ").repeat(charLen - 1) + yStr;
+      } else {
+        const ysArr = new Array(charLen);
+        let oy2 = oy0;
+        for (let i = 0; i < charLen; i++) {
+          ysArr[i] = oy2.toFixed(4);
+          if (i < dyLen) oy2 += dyArr[i];
+        }
+        ys = ysArr.join(" ");
+      }
+      return `<tspan x="${xsArr.join(" ")}" y="${ys}">${escapeXml(txt)}</tspan>`;
+    }
+    let s = "";
+    let ox = ox0, oy = oy0;
+    for (let i = 0; i < charLen; i++) {
+      const x = rtlPos ? rtlPos[i] : ox;
+      const adjX = hScale !== 1 ? x / hScale : x;
+      const xStr = adjX.toFixed(4);
+      const yStr = oy.toFixed(4);
+      const body = !draw || draw[i] ? escapeXml(isBmp ? txt[i] : chars[i]) : "";
+      const tr = rot ? ` transform="rotate(${rot} ${xStr} ${yStr})"` : "";
+      s += `<tspan x="${xStr}" y="${yStr}"${tr}>${body}</tspan>`;
+      if (i < dxLen) ox += dxArr[i];
+      if (i < dyLen) oy += dyArr[i];
+    }
+    return s;
+  }
   function buildTextObject(obj, res) {
     const font = res.fonts[obj.fontId] || {};
     const fv = mapFontFamily(font.fontName, obj.fontId);
@@ -5896,93 +7715,38 @@
     const weight = fv.weight || (obj.weight >= 700 ? "bold" : "normal");
     const fontStyle = fv.style || (obj.italic ? "italic" : "normal");
     const dp = obj.drawParam ? res.drawParams[obj.drawParam] : null;
-    function buildTextCodeParts(tc, ox0, oy0, hScale2, readDirection, charDirection, fontName, glyphMap) {
-      const txt = tc.text;
-      if (!txt) return "";
-      const chars = Array.from(txt);
-      const dxArr = expandDelta(tc.deltaX);
-      const dyArr = expandDelta(tc.deltaY);
-      const codeStart = tc.codeStart || 0;
-      const draw = [];
-      let anySkip = false;
-      for (let i = 0; i < chars.length; i++) {
-        const cp = chars[i].codePointAt(0);
-        let ok = true;
-        if (!hasGlyphFor(fontName, cp)) {
-          const gid = glyphMap ? glyphMap[codeStart + i] : void 0;
-          const isPlaceholder = gid === void 0 || gid === 1;
-          ok = !isPlaceholder;
-        }
-        draw.push(ok);
-        if (!ok) anySkip = true;
-      }
-      const step = (i) => i < dxArr.length ? dxArr[i] : 0;
-      const stepY = (i) => i < dyArr.length ? dyArr[i] : 0;
-      const adj = (x) => hScale2 !== 1 ? x / hScale2 : x;
-      const vertical = readDirection === 90 || readDirection === 270;
-      const rot = charDirection && charDirection % 360 ? charDirection : vertical ? readDirection : 0;
-      if (vertical) {
-        let ox2 = ox0, oy2 = oy0;
-        let s2 = "";
-        for (let i = 0; i < chars.length; i++) {
-          const x = adj(ox2);
-          if (draw[i])
-            s2 += `<tspan x="${x.toFixed(4)}" y="${oy2.toFixed(4)}"${rot ? ` transform="rotate(${rot} ${x.toFixed(4)} ${oy2.toFixed(4)})"` : ""}>${escapeXml(chars[i])}</tspan>`;
-          ox2 += step(i);
-          oy2 += stepY(i);
-        }
-        return s2;
-      }
-      let rtlPos = null;
-      if (readDirection === 180) {
-        let total = 0;
-        for (let i = 0; i < chars.length; i++) total += step(i);
-        rtlPos = [];
-        let prefix = 0;
-        for (let i = 0; i < chars.length; i++) {
-          prefix += step(i);
-          rtlPos.push(ox0 + total - prefix);
-        }
-      }
-      if (!anySkip && !rot) {
-        let xs = "", ys = "", ox2 = ox0, oy2 = oy0;
-        for (let i = 0; i < chars.length; i++) {
-          const x = rtlPos ? rtlPos[i] : ox2;
-          xs += (i ? " " : "") + adj(x).toFixed(4);
-          ys += (i ? " " : "") + oy2.toFixed(4);
-          ox2 += step(i);
-          oy2 += stepY(i);
-        }
-        return `<tspan x="${xs}" y="${ys}">${escapeXml(txt)}</tspan>`;
-      }
-      let s = "";
-      let ox = ox0, oy = oy0;
-      for (let i = 0; i < chars.length; i++) {
-        const x = rtlPos ? rtlPos[i] : ox;
-        const adjX = adj(x);
-        const body = draw[i] ? escapeXml(chars[i]) : "";
-        const tr = rot ? ` transform="rotate(${rot} ${adjX.toFixed(4)} ${oy.toFixed(4)})"` : "";
-        s += `<tspan x="${adjX.toFixed(4)}" y="${oy.toFixed(4)}"${tr}>${body}</tspan>`;
-        ox += step(i);
-        oy += stepY(i);
-      }
-      return s;
-    }
+    const cmap = getFontCmap(fv.key || font.fontName);
     const fontSize = obj.size != null && isFinite(obj.size) && obj.size > 0 ? obj.size : 3;
-    const parts = [];
-    for (const tc of obj.textCodes) {
-      parts.push(
-        buildTextCodeParts(
+    const tcs = obj.textCodes;
+    let innerText;
+    if (tcs.length === 1) {
+      const tc = tcs[0];
+      innerText = buildTextCodeParts(
+        tc,
+        tc.x,
+        tc.y,
+        hScale,
+        obj.readDirection,
+        obj.charDirection,
+        cmap,
+        obj.glyphMap
+      );
+    } else {
+      const parts = new Array(tcs.length);
+      for (let i = 0; i < tcs.length; i++) {
+        const tc = tcs[i];
+        parts[i] = buildTextCodeParts(
           tc,
           tc.x,
           tc.y,
           hScale,
           obj.readDirection,
           obj.charDirection,
-          fv.key || font.fontName,
+          cmap,
           obj.glyphMap
-        )
-      );
+        );
+      }
+      innerText = parts.join("");
     }
     let attrs = ` font-family="${escapeXml(fv.family)}" font-size="${fontSize}" font-weight="${weight}" font-style="${fontStyle}" fill="${fill}"`;
     if (obj.stroke) {
@@ -5997,42 +7761,46 @@
       transform += ` matrix(${obj.ctm[0]} ${obj.ctm[1]} ${obj.ctm[2]} ${obj.ctm[3]} ${obj.ctm[4]} ${obj.ctm[5]})`;
     return {
       transform,
-      inner: `<text${attrs} xml:space="preserve" text-rendering="geometricPrecision">${parts.join("")}</text>`
+      inner: `<text${attrs} xml:space="preserve" text-rendering="geometricPrecision">${innerText}</text>`
     };
   }
-  async function buildImageObject(obj, res) {
+  function buildImageObjectSync(obj, res) {
     const mm = res.multiMedias[obj.resourceId];
     if (!mm) return null;
-    if (!mm.dataUrl) await ensureImageDataUrl(mm);
+    if (!mm.dataUrl) ensureImageDataUrlSync(mm);
     if (!mm.dataUrl) return null;
     const b = obj.boundary;
+    const href = mm._escapedDataUrl || (mm._escapedDataUrl = escapeXml(mm.dataUrl));
     if (obj.ctm) {
       return {
         transform: `translate(${b.x} ${b.y}) matrix(${obj.ctm.join(" ")})`,
-        inner: `<image x="0" y="0" width="1" height="1" href="${escapeXml(mm.dataUrl)}" preserveAspectRatio="none"/>`
+        inner: `<image x="0" y="0" width="1" height="1" href="${href}" preserveAspectRatio="none"/>`
       };
     }
     return {
       transform: `translate(${b.x} ${b.y})`,
-      inner: `<image x="0" y="0" width="${b.w}" height="${b.h}" href="${escapeXml(mm.dataUrl)}" preserveAspectRatio="none"/>`
+      inner: `<image x="0" y="0" width="${b.w}" height="${b.h}" href="${href}" preserveAspectRatio="none"/>`
     };
   }
-  async function buildObjectSvg(obj, res, depth) {
+  function buildObjectSvgSync(obj, res, depth) {
     switch (obj.type) {
       case "path":
         return buildPathObject(obj, res);
       case "text":
         return buildTextObject(obj, res);
       case "image":
-        return await buildImageObject(obj, res);
+        return buildImageObjectSync(obj, res);
       case "composite":
-        return await buildCompositeObject(obj, res, depth);
+        return buildCompositeObjectSync(obj, res, depth);
     }
     return null;
   }
-  async function renderObject(obj, res, depth = 0) {
-    const built = await buildObjectSvg(obj, res, depth);
+  function renderObjectSync(obj, res, depth = 0) {
+    const built = buildObjectSvgSync(obj, res, depth);
     if (!built || !built.inner) return "";
+    if (!obj.clips || !obj.clips.length) {
+      return `<g transform="${built.transform}">${built.inner}</g>`;
+    }
     return applyClips(
       built.inner,
       built.transform,
@@ -6062,11 +7830,11 @@
     if (!unit || !unit.layers || seenUnits.has(obj.resourceId)) return;
     seenUnits.add(obj.resourceId);
     for (const layer of unit.layers) {
-      for (const child2 of layer.objects || [])
-        collectObjectResources(child2, res, imgIds, fontIds, seenUnits);
+      for (const ch of layer.objects || [])
+        collectObjectResources(ch, res, imgIds, fontIds, seenUnits);
     }
   }
-  async function buildCompositeObject(obj, res, depth = 0) {
+  function buildCompositeObjectSync(obj, res, depth = 0) {
     if (depth > 64) return null;
     const unit = res.compositeUnits && res.compositeUnits[obj.resourceId];
     if (!unit || !unit.layers) return null;
@@ -6078,8 +7846,10 @@
     if (ub && (ub.x !== 0 || ub.y !== 0)) tf += ` translate(${-ub.x} ${-ub.y})`;
     const parts = [];
     for (const layer of unit.layers) {
-      for (const o of layer.objects || [])
-        parts.push(await renderObject(o, res, depth + 1));
+      const objs = layer.objects;
+      if (!objs) continue;
+      for (let i = 0; i < objs.length; i++)
+        parts.push(renderObjectSync(objs[i], res, depth + 1));
     }
     const inner = parts.join("");
     if (!inner) return null;
@@ -6093,17 +7863,17 @@
       defaultCs: doc.defaultCs || ""
     };
   }
-  async function getTemplateLayers(tpl, ofd) {
+  function getTemplateLayersSync(tpl, ofd) {
     if (!tpl._parsed)
-      tpl._parsed = await parsePage(tpl.baseLoc, ofd.zip, parseCtxOf(ofd));
+      tpl._parsed = parsePageSync(tpl.baseLoc, ofd.zip, parseCtxOf(ofd));
     return tpl._parsed.layers;
   }
-  async function ensurePageParsed(ofd, pageIndex) {
+  function ensurePageParsedSync(ofd, pageIndex) {
     const doc = ofd.document;
     const p = doc.pages[pageIndex];
     if (!p) throw new Error("页码越界: " + pageIndex);
     if (!p._parsed)
-      p._parsed = await parsePage(p.baseLoc, ofd.zip, parseCtxOf(ofd));
+      p._parsed = parsePageSync(p.baseLoc, ofd.zip, parseCtxOf(ofd));
     return p._parsed;
   }
   var SEAL_OPACITY = 0.8;
@@ -6126,7 +7896,7 @@
     "luminosity"
   ]);
   var _stampClipSeq = 0;
-  async function renderStamp(stamp, stampIdx) {
+  function renderStampSync(stamp, stampIdx) {
     const b = stamp.boundary;
     const x = b.x, y = b.y, w = b.w, h = b.h;
     const dataAttr = ' data-stamp-idx="' + stampIdx + '"';
@@ -6140,9 +7910,9 @@
       for (const layer of sealPage.layers) {
         for (const obj of layer.objects) {
           if (obj.type === "text") {
-            textParts.push(await renderObject(obj, sealRes));
+            textParts.push(renderObjectSync(obj, sealRes));
           } else {
-            pathParts.push(await renderObject(obj, sealRes));
+            pathParts.push(renderObjectSync(obj, sealRes));
           }
         }
       }
@@ -6159,14 +7929,15 @@
       return `<g transform="translate(${x} ${y}) scale(${scaleX} ${scaleY})" opacity="${SEAL_OPACITY}"${dataAttr}>${sealSvg}</g>`;
     }
     if (stamp.sealDataUrl) {
+      const href = stamp._escapedDataUrl || (stamp._escapedDataUrl = escapeXml(stamp.sealDataUrl));
       const clip = stamp.clip;
       if (clip && clip.w > 0 && clip.h > 0 && (clip.x > 0 || clip.y > 0 || clip.w < w || clip.h < h)) {
         const clipId = "stampClip_" + ++_stampClipSeq;
         const clipSvgX = x + clip.x;
         const clipSvgY = y + clip.y;
-        return `<clipPath id="${clipId}"><rect x="${clipSvgX}" y="${clipSvgY}" width="${clip.w}" height="${clip.h}"/></clipPath><image x="${x}" y="${y}" width="${w}" height="${h}" href="${escapeXml(stamp.sealDataUrl)}" preserveAspectRatio="none" clip-path="url(#${clipId})" opacity="${SEAL_OPACITY}"${dataAttr}/>`;
+        return `<clipPath id="${clipId}"><rect x="${clipSvgX}" y="${clipSvgY}" width="${clip.w}" height="${clip.h}"/></clipPath><image x="${x}" y="${y}" width="${w}" height="${h}" href="${href}" preserveAspectRatio="none" clip-path="url(#${clipId})" opacity="${SEAL_OPACITY}"${dataAttr}/>`;
       }
-      return `<image x="${x}" y="${y}" width="${w}" height="${h}" href="${escapeXml(stamp.sealDataUrl)}" preserveAspectRatio="none" opacity="${SEAL_OPACITY}"${dataAttr}/>`;
+      return `<image x="${x}" y="${y}" width="${w}" height="${h}" href="${href}" preserveAspectRatio="none" opacity="${SEAL_OPACITY}"${dataAttr}/>`;
     }
     const cx = x + w / 2;
     const cy = y + h / 2;
@@ -6175,13 +7946,13 @@
     const strokeWidth = Math.max(0.4, Math.min(rx, ry) * 0.06);
     return `<g opacity="${SEAL_OPACITY}"${dataAttr}><ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="none" stroke="red" stroke-width="${strokeWidth}" stroke-dasharray="2 1"/></g>`;
   }
-  async function renderAnnot(annot, res) {
+  function renderAnnotSync(annot, res) {
     const b = annot.boundary || { x: 0, y: 0, w: 0, h: 0 };
     const rawBlend = String(annot.blendMode || "Normal").toLowerCase();
     const blend = BLEND_MODES.has(rawBlend) ? rawBlend : "normal";
     const style = blend === "normal" ? "" : ` style="mix-blend-mode:${blend}"`;
     const parts = [];
-    for (const o of annot.objects || []) parts.push(await renderObject(o, res));
+    for (const o of annot.objects || []) parts.push(renderObjectSync(o, res));
     let out = parts.join("");
     if (out) out = `<g transform="translate(${b.x} ${b.y})"${style}>${out}</g>`;
     if (annot.linkUrl && b.w > 0 && b.h > 0 && /^https?:\/\//i.test(annot.linkUrl)) {
@@ -6195,7 +7966,7 @@
     const box = page.pageBox || { w: 1, h: 1 };
     let body = "";
     for (const layer of page.layers) {
-      for (const obj of layer.objects) body += await renderObject(obj, res);
+      for (const obj of layer.objects) body += renderObjectSync(obj, res);
     }
     const w = widthPx || 100;
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${box.w} ${box.h}" width="${w}" preserveAspectRatio="xMidYMid meet" style="display:block">${body}</svg>`;
@@ -6222,26 +7993,30 @@
     const pgTag = _profiling ? "page-" + pageIndex : "";
     if (_profiling)
       mark("页面 " + (pageIndex + 1) + "：解析页面 XML", pgTag);
-    const page = await ensurePageParsed(ofd, pageIndex);
+    const page = ensurePageParsedSync(ofd, pageIndex);
     const pageBox = page.pageBox || doc.pageBox;
     const pageW = pageBox.w, pageH = pageBox.h;
     const layers = [];
     for (const t of page.templates) {
       if (t.zOrder !== "Foreground") {
         const tpl = doc.templateById.get(t.templateId);
-        if (tpl) layers.push(...await getTemplateLayers(tpl, ofd));
+        if (tpl) layers.push(...getTemplateLayersSync(tpl, ofd));
       }
     }
     layers.push(...page.layers);
     for (const t of page.templates) {
       if (t.zOrder === "Foreground") {
         const tpl = doc.templateById.get(t.templateId);
-        if (tpl) layers.push(...await getTemplateLayers(tpl, ofd));
+        if (tpl) layers.push(...getTemplateLayersSync(tpl, ofd));
       }
     }
     if (_profiling)
       mark("页面 " + (pageIndex + 1) + "：加载模板/图层", pgTag);
-    registerEmbeddedFonts(doc.res.fonts);
+    const fontEpoch = getFontCacheEpoch();
+    if (doc._fontsEpoch !== fontEpoch) {
+      registerEmbeddedFonts(doc.res.fonts);
+      doc._fontsEpoch = fontEpoch;
+    }
     const imgIds = /* @__PURE__ */ new Set();
     const fontIds = /* @__PURE__ */ new Set();
     const seenComposite = /* @__PURE__ */ new Set();
@@ -6259,7 +8034,7 @@
     const prefetchTasks = [];
     for (const id of imgIds) {
       const mm = doc.res.multiMedias[id];
-      if (mm && !mm.dataUrl) prefetchTasks.push(ensureImageDataUrl(mm));
+      if (mm && !mm.dataUrl) ensureImageDataUrlSync(mm);
     }
     let needFontIndex = false;
     for (const fid of fontIds) {
@@ -6277,24 +8052,26 @@
         prefetchTasks.push(ensureFontLoaded(family, fid));
       }
     }
-    if (needFontIndex) prefetchTasks.push(fetchFontIndex());
+    if (needFontIndex && typeof FontFace !== "undefined" && typeof document !== "undefined")
+      prefetchTasks.push(fetchFontIndex());
     if (prefetchTasks.length) await Promise.allSettled(prefetchTasks);
     if (_profiling) mark("页面 " + (pageIndex + 1) + "：预取", pgTag);
     const bodyParts = [
       `<rect x="0" y="0" width="${pageW}" height="${pageH}" fill="#ffffff"/>`
     ];
-    for (const layer of layers) {
-      for (const obj of layer.objects)
-        bodyParts.push(await renderObject(obj, doc.res));
+    for (let li = 0; li < layers.length; li++) {
+      const objs = layers[li].objects;
+      for (let oi = 0; oi < objs.length; oi++)
+        bodyParts.push(renderObjectSync(objs[oi], doc.res));
     }
     if (doc.stamps && pageId) {
       let stampIdx = 0;
       for (const stamp of doc.stamps) {
         if (stamp.pageRef === pageId) {
           if (stamp.isAnnot) {
-            bodyParts.push(await renderAnnot(stamp, doc.res));
+            bodyParts.push(renderAnnotSync(stamp, doc.res));
           } else {
-            bodyParts.push(await renderStamp(stamp, stampIdx++));
+            bodyParts.push(renderStampSync(stamp, stampIdx++));
           }
         }
       }
@@ -6354,7 +8131,7 @@
   }
   async function getPageDimensions(ofd, pageIndex) {
     if (pageIndex == null) pageIndex = 0;
-    const page = await ensurePageParsed(ofd, pageIndex);
+    const page = ensurePageParsedSync(ofd, pageIndex);
     const box = page.pageBox || ofd.document.pageBox;
     return { width: box.w, height: box.h, unit: "mm" };
   }

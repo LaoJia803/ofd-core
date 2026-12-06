@@ -5,7 +5,9 @@ export function stripNs(tag) {
 }
 export function child(parent, name) {
   if (!parent || !parent.children) return null;
-  for (const c of parent.children) {
+  const ch = parent.children;
+  for (let i = 0; i < ch.length; i++) {
+    const c = ch[i];
     if (stripNs(c.tag) === name) return c;
   }
   return null;
@@ -13,7 +15,9 @@ export function child(parent, name) {
 export function children(parent, name) {
   const out = [];
   if (!parent || !parent.children) return out;
-  for (const c of parent.children) {
+  const ch = parent.children;
+  for (let i = 0; i < ch.length; i++) {
+    const c = ch[i];
     if (stripNs(c.tag) === name) out.push(c);
   }
   return out;
@@ -25,25 +29,41 @@ export function attr(el, name) {
   return el && el.attrs[name] != null ? el.attrs[name] : null;
 }
 export function num(el, name, dflt) {
-  const v = attr(el, name);
-  if (v === null || v === "") return dflt;
+  const v = el && el.attrs[name];
+  if (v == null || v === "") return dflt;
   const n = parseFloat(v);
   return isFinite(n) ? n : dflt;
 }
 export function bool(el, name, dflt) {
-  const v = attr(el, name);
-  if (v === null || v === "") return dflt;
+  const v = el && el.attrs[name];
+  if (v == null || v === "") return dflt;
   return v === "true" || v === "1";
 }
 
+// 避免 .trim().split(/\s+/).map(Number) 产生正则和中间数组
 export function parseBox(str) {
   if (!str) return { x: 0, y: 0, w: 0, h: 0 };
-  const p = str.trim().split(/\s+/).map(Number);
-  return { x: p[0] || 0, y: p[1] || 0, w: p[2] || 0, h: p[3] || 0 };
+  const n = str.length;
+  let i = 0;
+  const next = () => {
+    while (i < n && str.charCodeAt(i) <= 32) i++;
+    if (i >= n) return 0;
+    const s = i;
+    while (i < n && str.charCodeAt(i) > 32) i++;
+    return Number(str.slice(s, i)) || 0;
+  };
+  return { x: next(), y: next(), w: next(), h: next() };
 }
 export function parseMatrix(str) {
   if (!str) return null;
-  const p = str.trim().split(/\s+/).map(Number);
-  return [p[0] || 0, p[1] || 0, p[2] || 0, p[3] || 0, p[4] || 0, p[5] || 0];
+  const n = str.length;
+  let i = 0;
+  const next = () => {
+    while (i < n && str.charCodeAt(i) <= 32) i++;
+    if (i >= n) return 0;
+    const s = i;
+    while (i < n && str.charCodeAt(i) > 32) i++;
+    return Number(str.slice(s, i)) || 0;
+  };
+  return [next(), next(), next(), next(), next(), next()];
 }
-

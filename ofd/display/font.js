@@ -1,4 +1,4 @@
-import { readEntry } from "../core/zip.js";
+import { readEntrySync } from "../core/zip.js";
 import { resolvePath } from "../shared/path.js";
 
 // ==================== SVG 渲染 ====================
@@ -143,7 +143,11 @@ export function hasEmbeddedFont(fontName, fontId) {
 //
 // fontId 用于生成**唯一** family 名（见 uniqueFamily 注释）：
 // 同名不同 ID 的多个内嵌字体必须各自注册，否则只有第一个生效。
+const _fontFamilyCache = new Map();
 export function mapFontFamily(fontName, fontId) {
+  const cacheKey = (fontId || "") + "\0" + (fontName || "");
+  const cached = _fontFamilyCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const v = splitFontVariant(fontName);
   const base = v.base || fontName;
   const familyName = uniqueFamily(fontId, base);
@@ -152,7 +156,9 @@ export function mapFontFamily(fontName, fontId) {
     embeddedLoaded.has(familyName)
   ) {
     // 内嵌字体确实已加载（@font-face 注册成功）：用唯一 family 名
-    return { family: '"' + cssFontName(familyName) + '",sans-serif', weight: v.weight, style: v.style, embedded: true, key: familyName };
+    const res = { family: '"' + cssFontName(familyName) + '",sans-serif', weight: v.weight, style: v.style, embedded: true, key: familyName };
+    _fontFamilyCache.set(cacheKey, res);
+    return res;
   }
   // 声明了内嵌但字节缺失 / 加载失败：不锁定内嵌名，继续往下走系统栈兜底
   let family = builtinFontStack(base) || builtinFontStack(fontName);
@@ -162,7 +168,9 @@ export function mapFontFamily(fontName, fontId) {
     ensureFontLoaded(familyName, fontId);
     family = '"' + cssFontName(familyName) + '",sans-serif';
   }
-  return { family, weight: v.weight, style: v.style, embedded: false, key: familyName };
+  const res = { family, weight: v.weight, style: v.style, embedded: false, key: familyName };
+  _fontFamilyCache.set(cacheKey, res);
+  return res;
 }
 
 // ==================== 字体加载 ====================
@@ -215,7 +223,10 @@ export function ensureFontLoaded(familyName, fontId) {
   if (fontLoadCache.has(familyName)) return fontLoadCache.get(familyName);
   const p = loadFontFace(familyName, fontId).then(
     (ok) => {
-      if (ok) embeddedLoaded.add(familyName);
+      if (ok) {
+        embeddedLoaded.add(familyName);
+        _fontFamilyCache.clear();
+      }
       return ok;
     },
     () => false,
@@ -328,6 +339,11 @@ function cacheFontCmap(fontName, bytes) {
 }
 
 // 该码位在指定内嵌字体里是否真有轮廓
+export function getFontCmap(fontName) {
+  const cm = fontCmapCache.get(fontName);
+  return cm && cm.size ? cm : null;
+}
+
 export function hasGlyphFor(fontName, codePoint) {
   const cm = fontCmapCache.get(fontName);
   if (!cm) return true; // 无信息 -> 不干预，保持原有行为
@@ -381,7 +397,7 @@ async function loadFontFace(familyName, fontId) {
   if (emb && emb._zip && emb.fontFile) {
     try {
       const fontPath = resolvePath(emb.baseDir + "/_.x", emb.fontFile);
-      const bytes = await readEntry(emb._zip, fontPath);
+      const bytes = readEntrySync(emb._zip, fontPath);
       if (bytes) {
         // 必须传 bytes 本身：Stored 条目是 ZIP 的 subarray，bytes.buffer 会从 ZIP 头开始解析
         const face = new FontFace(familyName, bytes);
@@ -435,14 +451,20 @@ async function loadFontFace(familyName, fontId) {
 }
 
 let fontIndexCache = null;
+let _fontCacheEpoch = 1;
+export function getFontCacheEpoch() {
+  return _fontCacheEpoch;
+}
 // 切换文档时清空所有字体状态，并移除上一份文档注册的 @font-face。
 // 仅清 Map 不够：同名 family 的旧 FontFace 仍留在 document.fonts 里，
 // 新文档同 FontID/字体名会命中旧字形。
 export function resetFontCaches() {
+  _fontCacheEpoch++;
   embeddedFontMap.clear();
   embeddedLoaded.clear();
   fontLoadCache.clear();
   fontCmapCache.clear();
+  _fontFamilyCache.clear();
   fontIndexCache = null;
   if (typeof document !== "undefined" && document.fonts) {
     try {

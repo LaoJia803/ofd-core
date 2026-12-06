@@ -1,14 +1,12 @@
-import { certSubjectAttrs, collectCerts, decodeAscii } from "./seal.js";
-import { child } from "../shared/xml.js";
+import {
+  certSubjectAttrs,
+  collectCerts,
+  decodeAscii,
+  decodeUtf8Bytes,
+} from "./seal.js";
 
-export function extractSignerName(bytes, sealName) {
-  if (!bytes || bytes.length < 20) return null;
-  let certs;
-  try {
-    certs = collectCerts(bytes);
-  } catch (e) {
-    return null;
-  }
+export function extractSignerNameFromCerts(certs, sealName) {
+  if (!certs || !certs.length) return null;
   const CN_OID = "2.5.4.3",
     O_OID = "2.5.4.10";
   for (const cert of certs) {
@@ -32,6 +30,17 @@ export function extractSignerName(bytes, sealName) {
     return s;
   }
   return null;
+}
+
+export function extractSignerName(bytes, sealName) {
+  if (!bytes || bytes.length < 20) return null;
+  let certs;
+  try {
+    certs = collectCerts(bytes);
+  } catch (e) {
+    return null;
+  }
+  return extractSignerNameFromCerts(certs, sealName);
 }
 
 export function extractSignatureValue(bytes) {
@@ -116,8 +125,6 @@ export function extractCertValidity(derBytes) {
   return found ? { notBefore: found[0], notAfter: found[1] } : null;
 }
 
-// ASN.1 时间 / OFD 签章时间 → Unix 毫秒（UTC）
-// 兼容 UTCTime(YYMMDDHHMMSSZ)、GeneralizedTime(YYYYMMDDHHMMSSZ) 与 "2020-08-17T11:13:29"
 // GB/T 38540 SES 签名块：父 SEQUENCE 的子节点形如
 //   [待签数据 SEQUENCE, 证书 OCTET STRING, 算法 OID, 签名值 BIT STRING]
 // 返回的节点仍指向原字节（tbs.off / derLen 用于切出原始 DER，签名不可重新编码）
@@ -156,7 +163,8 @@ export function extractCertPublicKey(derBytes) {
     const pt = bits.content.subarray(skip, skip + 65);
     if (pt.length === 65 && pt[0] === 0x04) {
       let hex = "";
-      for (let i = 0; i < pt.length; i++) hex += ("0" + pt[i].toString(16)).slice(-2);
+      for (let i = 0; i < pt.length; i++)
+        hex += ("0" + pt[i].toString(16)).slice(-2);
       return hex;
     }
   }
@@ -187,14 +195,7 @@ function asn1IntToStr(content) {
   return BigInt("0x" + hex).toString();
 }
 
-export function extractSealAttrs(bytes) {
-  if (!bytes || bytes.length < 10) return null;
-  let root = null;
-  try {
-    root = parseTlvTree(bytes);
-  } catch (e) {
-    return null;
-  }
+export function extractSealAttrsFromTree(root) {
   if (!root) return null;
 
   // 单次遍历：同时查找 ElectronicSeal 结构 & 收集兜底数据
@@ -210,21 +211,8 @@ export function extractSealAttrs(bytes) {
       n &&
       (n.tag === 0x16 || n.tag === 0x13) &&
       n.content &&
-      (() => {
-        try {
-          return new TextDecoder("ascii").decode(n.content) === val;
-        } catch (e) {
-          return false;
-        }
-      })()
+      decodeAscii(n) === val
     );
-  }
-  function decodeUtf8(n) {
-    try {
-      return new TextDecoder("utf-8").decode(n.content);
-    } catch (e) {
-      return "";
-    }
   }
 
   (function walk(node) {
@@ -242,7 +230,7 @@ export function extractSealAttrs(bytes) {
         const s = decodeAscii(node);
         if (s) fallbackGtimes.push(s);
       } else if (node.tag === 0x0c) {
-        const s = decodeUtf8(node);
+        const s = decodeUtf8Bytes(node.content);
         if (s && /[\u4e00-\u9fff]/.test(s) && s.length > fallbackNameLen) {
           fallbackNameNode = node;
           fallbackNameLen = s.length;
@@ -300,7 +288,7 @@ export function extractSealAttrs(bytes) {
     const ic = sealInfoSeq.children;
     if (ic.length >= 2) {
       if (ic[0].tag === 0x02) attrs.type = asn1IntToStr(ic[0].content);
-      if (ic[1].tag === 0x0c) attrs.name = decodeUtf8(ic[1]);
+      if (ic[1].tag === 0x0c) attrs.name = decodeUtf8Bytes(ic[1].content);
     }
     const gtimes = ic.filter((c) => c.tag === 0x18).map(decodeAscii);
     if (gtimes.length) attrs.createTime = gtimes[0];
@@ -312,7 +300,7 @@ export function extractSealAttrs(bytes) {
   if (!attrs.id && fallbackInts.length)
     attrs.id = asn1IntToStr(fallbackInts[0].content);
   if (!attrs.name && fallbackNameNode) {
-    attrs.name = decodeUtf8(fallbackNameNode);
+    attrs.name = decodeUtf8Bytes(fallbackNameNode.content);
     if (!attrs.type) {
       const container = fallbackNameNode.parent;
       if (container) {
@@ -331,6 +319,17 @@ export function extractSealAttrs(bytes) {
   return attrs;
 }
 
+export function extractSealAttrs(bytes) {
+  if (!bytes || bytes.length < 10) return null;
+  let root = null;
+  try {
+    root = parseTlvTree(bytes);
+  } catch (e) {
+    return null;
+  }
+  return extractSealAttrsFromTree(root);
+}
+
 export function oidName(oid) {
   const map = {
     "1.2.156.10197.1.401": "SM3",
@@ -345,4 +344,3 @@ export function oidName(oid) {
   };
   return map[oid] || oid;
 }
-
