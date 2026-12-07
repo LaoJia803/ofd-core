@@ -633,10 +633,7 @@ function decodeZipName(data, start, len) {
   return _utf8Decoder.decode(data.subarray(start, start + len));
 }
 
-export async function readZip(data) {
-  if (!(data instanceof Uint8Array)) data = new Uint8Array(data);
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const len = data.byteLength;
+function parseZipCentralDirectory(data, view, len) {
   // 查找 End of Central Directory 记录
   let eocd = -1;
   for (let i = len - 22; i >= 0 && i >= len - 22 - 65535; i--) {
@@ -654,8 +651,14 @@ export async function readZip(data) {
   if (view.getUint32(eocd + 16, true) === 0xffffffff) {
     throw new Error("暂不支持 ZIP64 格式的 OFD 文件");
   }
-  const cdEntries = view.getUint16(eocd + 10, true);
-  const cdOffset = view.getUint32(eocd + 16, true);
+  return {
+    cdEntries: view.getUint16(eocd + 10, true),
+    cdSize: view.getUint32(eocd + 12, true),
+    cdOffset: view.getUint32(eocd + 16, true),
+  };
+}
+
+function parseZipEntries(data, view, cdOffset, cdEntries) {
   const entries = Object.create(null);
   let off = cdOffset;
   for (let i = 0; i < cdEntries; i++) {
@@ -668,10 +671,340 @@ export async function readZip(data) {
     const commentLen = view.getUint16(off + 32, true);
     const localOff = view.getUint32(off + 42, true);
     const name = decodeZipName(data, off + 46, nameLen);
-    entries[name] = { compMethod, compSize, uncompSize, localOff };
+    entries[name] = {
+      compMethod,
+      compSize,
+      uncompSize,
+      localOff,
+      cdNameLen: nameLen,
+      cdExtraLen: extraLen,
+    };
     off += 46 + nameLen + extraLen + commentLen;
   }
+  return entries;
+}
+
+export async function readZip(data) {
+  if (!(data instanceof Uint8Array)) data = new Uint8Array(data);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const len = data.byteLength;
+  const { cdEntries, cdOffset } = parseZipCentralDirectory(data, view, len);
+  const entries = parseZipEntries(data, view, cdOffset, cdEntries);
   return { data, view, entries, cache: new LRUCache(ZIP_ENTRY_CACHE_MAX) };
+}
+
+// ==================== HTTP HEAD + Range 切片加载 ====================
+const DEFAULT_RANGE_CHUNK = 128 * 1024; // 单片 128 KB
+const DEFAULT_MIN_RANGE_SIZE = 64 * 1024; // 小于 64 KB 的文件直接整包 GET 更快
+const MAX_COALESCED_CHUNKS = 4; // 按需合并连续切片上限（默认 512 KB）
+
+// 获取一段连续切片 [startChunk..endChunk]（闭区间），共享 inFlight 去重避免重复下载
+async function fetchChunkRun(rs, startChunk, endChunk) {
+  const startByte = startChunk * rs.chunkSize;
+  const endByte = Math.min(rs.totalSize, (endChunk + 1) * rs.chunkSize) - 1;
+  const reqPromise = (async () => {
+    const res = await rs.fetchFn(rs.url, {
+      headers: { Range: "bytes=" + startByte + "-" + endByte },
+      signal: rs.controller.signal,
+    });
+    if (res.status !== 206 && res.status !== 200) {
+      throw new Error("切片请求失败: " + res.status + " " + res.statusText);
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (res.status === 200) {
+      // 服务端忽略 Range 返回整包：直接写满整个缓冲并标记全部完成
+      rs.data.set(buf.subarray(0, rs.totalSize), 0);
+      for (let c = 0; c < rs.chunkCount; c++) {
+        if (!rs.loadedChunks[c]) {
+          rs.loadedChunks[c] = 1;
+          rs.loadedCount++;
+        }
+      }
+      rs.loadedBytes = rs.totalSize;
+      rs.complete = true;
+      rs.emitProgress("complete");
+      return;
+    }
+    const expectedLen = endByte - startByte + 1;
+    if (buf.byteLength !== expectedLen) {
+      throw new Error(
+        "切片长度不匹配: 期望 " + expectedLen + " 实际 " + buf.byteLength,
+      );
+    }
+    rs.data.set(buf, startByte);
+    let newlyLoaded = 0;
+    for (let c = startChunk; c <= endChunk; c++) {
+      if (!rs.loadedChunks[c]) {
+        rs.loadedChunks[c] = 1;
+        rs.loadedCount++;
+        const cStart = c * rs.chunkSize;
+        const cEnd = Math.min(rs.totalSize, cStart + rs.chunkSize);
+        newlyLoaded += cEnd - cStart;
+      }
+    }
+    rs.loadedBytes += newlyLoaded;
+    if (rs.loadedCount >= rs.chunkCount) rs.complete = true;
+    rs.emitProgress(rs.complete ? "complete" : "downloading");
+  })();
+
+  for (let c = startChunk; c <= endChunk; c++) {
+    rs.inFlight.set(c, reqPromise);
+  }
+  try {
+    await reqPromise;
+  } finally {
+    for (let c = startChunk; c <= endChunk; c++) {
+      if (rs.inFlight.get(c) === reqPromise) rs.inFlight.delete(c);
+    }
+  }
+}
+
+async function ensureByteRange(rs, startByte, endByte) {
+  if (rs.complete) return;
+  const clampedStart = Math.max(0, startByte);
+  const clampedEnd = Math.min(rs.totalSize, endByte);
+  if (clampedEnd <= clampedStart) return;
+  const c0 = Math.floor(clampedStart / rs.chunkSize);
+  const c1 = Math.floor((clampedEnd - 1) / rs.chunkSize);
+  const waits = new Set();
+  const missing = [];
+  for (let c = c0; c <= c1; c++) {
+    if (rs.loadedChunks[c]) continue;
+    const inflight = rs.inFlight.get(c);
+    if (inflight) waits.add(inflight);
+    else missing.push(c);
+  }
+  // 将连续缺失切片合并为少量 Range 请求并发拉取
+  let i = 0;
+  while (i < missing.length) {
+    const runStart = missing[i];
+    let runEnd = runStart;
+    while (
+      i + 1 < missing.length &&
+      missing[i + 1] === runEnd + 1 &&
+      runEnd - runStart + 1 < MAX_COALESCED_CHUNKS
+    ) {
+      i++;
+      runEnd = missing[i];
+    }
+    waits.add(fetchChunkRun(rs, runStart, runEnd));
+    i++;
+  }
+  if (waits.size) await Promise.all(waits);
+}
+
+// 批量确保多个 ZIP 条目对应的字节区间已拉取到本地缓冲
+export async function ensureEntries(zip, names) {
+  if (!zip || !zip._range || zip._range.complete || !names || !names.length)
+    return;
+  const rs = zip._range;
+  const missingSet = new Set();
+  const waits = new Set();
+  const validEntries = [];
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    if (!name || (zip.cache && zip.cache.has(name))) continue;
+    const e = zip.entries[name];
+    if (!e) continue;
+    validEntries.push(e);
+    // 预估局部文件头最大长度（部分打包器局部 extra 略大于中央目录），先一次拉够
+    const estHeader = 30 + (e.cdNameLen || 0) + Math.max(e.cdExtraLen || 0, 64);
+    const startByte = e.localOff;
+    const endByte = Math.min(rs.totalSize, startByte + estHeader + e.compSize);
+    const c0 = Math.floor(startByte / rs.chunkSize);
+    const c1 = Math.floor((endByte - 1) / rs.chunkSize);
+    for (let c = c0; c <= c1; c++) {
+      if (rs.loadedChunks[c]) continue;
+      const inflight = rs.inFlight.get(c);
+      if (inflight) waits.add(inflight);
+      else missingSet.add(c);
+    }
+  }
+  if (missingSet.size) {
+    const missing = Array.from(missingSet).sort((a, b) => a - b);
+    let i = 0;
+    while (i < missing.length) {
+      const runStart = missing[i];
+      let runEnd = runStart;
+      while (
+        i + 1 < missing.length &&
+        missing[i + 1] === runEnd + 1 &&
+        runEnd - runStart + 1 < MAX_COALESCED_CHUNKS
+      ) {
+        i++;
+        runEnd = missing[i];
+      }
+      waits.add(fetchChunkRun(rs, runStart, runEnd));
+      i++;
+    }
+  }
+  if (waits.size) await Promise.all(waits);
+  // 极少数情况局部文件头 extra 超过 64 字节导致数据尾超出初次拉取区间，补拉剩余字节
+  for (let i = 0; i < validEntries.length; i++) {
+    const e = validEntries[i];
+    const lOff = e.localOff;
+    const d = zip.data;
+    const nameLen = d[lOff + 26] | (d[lOff + 27] << 8);
+    const extraLen = d[lOff + 28] | (d[lOff + 29] << 8);
+    const actualEnd = lOff + 30 + nameLen + extraLen + e.compSize;
+    await ensureByteRange(rs, lOff, actualEnd);
+  }
+}
+
+export async function ensureEntry(zip, name) {
+  if (!zip || !zip._range || zip._range.complete || !name) return;
+  return ensureEntries(zip, [name]);
+}
+
+// 后台渐进切片下载：不阻塞首屏，与按需请求共用 inFlight 去重表
+export function startBackgroundDownload(zip) {
+  if (!zip || !zip._range) return;
+  const rs = zip._range;
+  if (rs.bgStarted || rs.complete || !rs.background) return;
+  rs.bgStarted = true;
+  const concurrency = Math.max(1, rs.concurrency || 2);
+  let cursor = 0;
+  const worker = async () => {
+    while (!rs.complete && !rs.controller.signal.aborted) {
+      let nextChunk = -1;
+      while (cursor < rs.chunkCount) {
+        const c = cursor++;
+        if (!rs.loadedChunks[c] && !rs.inFlight.has(c)) {
+          nextChunk = c;
+          break;
+        }
+      }
+      if (nextChunk < 0) break;
+      try {
+        await fetchChunkRun(rs, nextChunk, nextChunk);
+      } catch (e) {
+        if (rs.controller.signal.aborted) break;
+        // 后台单切片网络抖动不打断前台阅读，留待按需读取时再重试
+        break;
+      }
+    }
+  };
+  const workers = [];
+  for (let w = 0; w < concurrency; w++) workers.push(worker());
+  rs.bgPromise = Promise.all(workers).catch(() => {});
+}
+
+export function abortRangeDownload(zip) {
+  if (zip && zip._range && zip._range.controller) {
+    zip._range.controller.abort();
+  }
+}
+
+// 先发 HEAD 探测文件大小与 Range 能力，再按切片拉取尾部 EOCD 与中央目录。
+// 返回：{ zip } 表示启用切片加载；{ fallbackFull: Uint8Array } 表示服务端直接回了整包；null 表示应回退普通 GET。
+export async function readZipFromUrl(url, opts) {
+  opts = opts || {};
+  if (opts.range === false) return null;
+  const fetchFn = opts.fetch || fetch;
+  const chunkSize =
+    opts.chunkSize > 0 ? opts.chunkSize : DEFAULT_RANGE_CHUNK;
+  const minRangeSize =
+    opts.minRangeSize >= 0 ? opts.minRangeSize : DEFAULT_MIN_RANGE_SIZE;
+  const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
+  const controller = new AbortController();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
+
+  let headRes;
+  try {
+    headRes = await fetchFn(url, { method: "HEAD", signal: controller.signal });
+  } catch (e) {
+    if (controller.signal.aborted) throw e;
+    return null;
+  }
+  if (!headRes.ok) return null;
+  const totalSize = parseInt(headRes.headers.get("content-length") || "", 10);
+  const acceptRanges = (headRes.headers.get("accept-ranges") || "").toLowerCase();
+  if (!Number.isFinite(totalSize) || totalSize <= 0) return null;
+  if (acceptRanges === "none") return null;
+  if (totalSize <= minRangeSize) return null;
+
+  const chunkCount = Math.ceil(totalSize / chunkSize);
+  const data = new Uint8Array(totalSize);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const loadedChunks = new Uint8Array(chunkCount);
+  const rs = {
+    url,
+    fetchFn,
+    totalSize,
+    chunkSize,
+    chunkCount,
+    data,
+    loadedChunks,
+    loadedCount: 0,
+    loadedBytes: 0,
+    inFlight: new Map(),
+    complete: false,
+    background: opts.background !== false,
+    concurrency: opts.concurrency || 2,
+    bgStarted: false,
+    bgPromise: null,
+    controller,
+    emitProgress(phase) {
+      if (!onProgress) return;
+      const percent = rs.totalSize
+        ? Math.min(100, Math.round((rs.loadedBytes / rs.totalSize) * 100))
+        : 100;
+      onProgress({
+        loaded: rs.loadedBytes,
+        total: rs.totalSize,
+        percent,
+        phase,
+        rangeMode: true,
+      });
+    },
+  };
+  rs.emitProgress("head");
+
+  // 对齐到切片边界拉取尾部（覆盖 EOCD + 最大 64 KB ZIP 注释）
+  const tailStartByte = Math.max(0, totalSize - 65557);
+  const tailStartChunk = Math.floor(tailStartByte / chunkSize);
+  const alignedTailStart = tailStartChunk * chunkSize;
+  const tailRes = await fetchFn(url, {
+    headers: { Range: "bytes=" + alignedTailStart + "-" + (totalSize - 1) },
+    signal: controller.signal,
+  });
+  if (tailRes.status === 200) {
+    // 服务端不支持 Range 直接返回了整包，直接复用本次响应避免二次请求
+    const full = new Uint8Array(await tailRes.arrayBuffer());
+    return { fallbackFull: full };
+  }
+  if (tailRes.status !== 206) return null;
+  const tailBuf = new Uint8Array(await tailRes.arrayBuffer());
+  if (tailBuf.byteLength !== totalSize - alignedTailStart) return null;
+  data.set(tailBuf, alignedTailStart);
+  for (let c = tailStartChunk; c < chunkCount; c++) {
+    loadedChunks[c] = 1;
+    rs.loadedCount++;
+  }
+  rs.loadedBytes = tailBuf.byteLength;
+  if (rs.loadedCount >= chunkCount) rs.complete = true;
+  rs.emitProgress("directory");
+
+  const { cdEntries, cdSize, cdOffset } = parseZipCentralDirectory(
+    data,
+    view,
+    totalSize,
+  );
+  if (cdOffset < alignedTailStart) {
+    await ensureByteRange(rs, cdOffset, cdOffset + cdSize);
+  }
+  const entries = parseZipEntries(data, view, cdOffset, cdEntries);
+  const zip = {
+    data,
+    view,
+    entries,
+    cache: new LRUCache(ZIP_ENTRY_CACHE_MAX),
+    _range: rs,
+  };
+  return { zip };
 }
 
 export function readEntrySync(zip, name) {
@@ -712,10 +1045,12 @@ export function readEntryTextSync(zip, name) {
 }
 
 export async function readEntry(zip, name) {
+  await ensureEntry(zip, name);
   return readEntrySync(zip, name);
 }
 
 export async function readEntryText(zip, name) {
+  await ensureEntry(zip, name);
   return readEntryTextSync(zip, name);
 }
 

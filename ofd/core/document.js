@@ -4,7 +4,7 @@ import { registerLazyCompositeUnits } from "./page.js";
 import { parseXml } from "./parser.js";
 import { mergeRes, parseResWithRoot } from "./res.js";
 import { parseSignatures } from "./signature.js";
-import { readEntryTextSync } from "./zip.js";
+import { ensureEntries, ensureEntry, readEntryTextSync } from "./zip.js";
 import { embeddedFontMap, resetFontCaches } from "../display/font.js";
 import { resolvePath } from "../shared/path.js";
 import { _profiling, flushProfile, mark } from "../shared/util.js";
@@ -19,6 +19,7 @@ import {
 // ==================== OFD 文档解析 ====================
 async function parseDocument(zip) {
   mark("解析 OFD.xml", "load");
+  await ensureEntry(zip, "OFD.xml");
   const ofdXmlText = readEntryTextSync(zip, "OFD.xml");
   if (!ofdXmlText) throw new Error("OFD.xml 不存在");
   const ofdRoot = parseXml(ofdXmlText).documentElement;
@@ -55,6 +56,7 @@ async function parseDocument(zip) {
   const docRootEl = child(docBody, "DocRoot");
   const docPath = resolvePath("OFD.xml", text(docRootEl));
 
+  await ensureEntry(zip, docPath);
   const docXmlText = readEntryTextSync(zip, docPath);
   if (!docXmlText) throw new Error("Document.xml 不存在: " + docPath);
   const docRoot = parseXml(docXmlText).documentElement;
@@ -81,6 +83,19 @@ async function parseDocument(zip) {
   };
   const publicRes = child(common, "PublicRes");
   const documentRes = child(common, "DocumentRes");
+  const signaturesEl = child(docBody, "Signatures");
+  const annotationsEl = child(docRoot, "Annotations");
+  const embeddedOutlinesEl = child(docRoot, "Outlines");
+  // Range 模式下批量预拉文档元数据条目（资源索引/签名索引/批注索引/目录），减少 HTTP 往返
+  if (zip._range && !zip._range.complete) {
+    const metaPaths = [];
+    if (publicRes) metaPaths.push(resolvePath(docPath, text(publicRes)));
+    if (documentRes) metaPaths.push(resolvePath(docPath, text(documentRes)));
+    if (signaturesEl) metaPaths.push(resolvePath("OFD.xml", text(signaturesEl)));
+    if (annotationsEl) metaPaths.push(resolvePath(docPath, text(annotationsEl)));
+    if (!embeddedOutlinesEl) metaPaths.push(resolvePath(docPath, "Document_Structure.xml"));
+    if (metaPaths.length) await ensureEntries(zip, metaPaths);
+  }
   let pubComp = null;
   let docResComp = null;
   if (publicRes) {
@@ -126,7 +141,6 @@ async function parseDocument(zip) {
 
   let stamps = [];
   let signatures = [];
-  const signaturesEl = child(docBody, "Signatures");
   if (signaturesEl) {
     const signaturesPath = resolvePath("OFD.xml", text(signaturesEl));
     try {
@@ -137,7 +151,6 @@ async function parseDocument(zip) {
       console.warn("[OFD] 解析签名文件失败：" + signaturesPath, e);
     }
   }
-  const annotationsEl = child(docRoot, "Annotations");
   if (annotationsEl) {
     const annotationsPath = resolvePath(docPath, text(annotationsEl));
     try {
@@ -153,7 +166,6 @@ async function parseDocument(zip) {
     }
   }
   let outlines = [];
-  const embeddedOutlinesEl = child(docRoot, "Outlines");
   if (embeddedOutlinesEl) {
     outlines = parseOutline(embeddedOutlinesEl, pages);
   } else {

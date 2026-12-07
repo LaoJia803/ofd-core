@@ -3,7 +3,13 @@ import { asn1TimeToMs, extractCertPublicKey, parseSesSignBlocks } from "./asn1.j
 import { hashBytes } from "./md.js";
 import { oidDotStr } from "./seal.js";
 import { ensureSignatureDetails } from "./signature.js";
-import { base64ToBytes, digestMatches, readEntrySync } from "./zip.js";
+import {
+  base64ToBytes,
+  digestMatches,
+  ensureEntries,
+  ensureEntry,
+  readEntrySync,
+} from "./zip.js";
 import { resolvePath } from "../shared/path.js";
 
 // ==================== 签名验证（签名值 + 摘要 + 有效期） ====================
@@ -52,6 +58,7 @@ async function verifySigValue(ofd, sig) {
     String(sig.signaturePath || "").replace(/^\//, ""),
     sig.signedValuePath,
   );
+  await ensureEntry(ofd.zip, svPath);
   const raw = readEntrySync(ofd.zip, svPath);
   if (!raw) return { state: "unknown", message: "签名值文件缺失" };
   const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
@@ -101,6 +108,15 @@ export async function verifySignature(ofd, index) {
       status: "unknown",
       message: "签名未包含摘要引用（References）数据，无法验证",
     };
+  }
+
+  if (ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
+    const refPaths = [];
+    for (const ref of sig.references) {
+      if (ref.fileRef && ref.checkValue)
+        refPaths.push(ref.fileRef.replace(/^\//, ""));
+    }
+    if (refPaths.length) await ensureEntries(ofd.zip, refPaths);
   }
 
   const checked = [];

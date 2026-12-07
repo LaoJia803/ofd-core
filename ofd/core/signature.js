@@ -15,7 +15,13 @@ import {
   extractSealPicture,
   oidDotStr,
 } from "./seal.js";
-import { bytesToBase64, readEntrySync, readEntryTextSync } from "./zip.js";
+import {
+  bytesToBase64,
+  ensureEntries,
+  ensureEntry,
+  readEntrySync,
+  readEntryTextSync,
+} from "./zip.js";
 import { resolvePath } from "../shared/path.js";
 import {
   attr,
@@ -134,11 +140,21 @@ export async function ensureSignatureDetails(sig) {
 export async function parseSignatures(signaturesPath, zip) {
   const stamps = [];
   const signatures = [];
+  await ensureEntry(zip, signaturesPath);
   const sigsXmlText = readEntryTextSync(zip, signaturesPath);
   if (!sigsXmlText) return { stamps, signatures };
   const sigsRoot = parseXml(sigsXmlText).documentElement;
+  const sigEls = children(sigsRoot, "Signature");
+  if (zip._range && !zip._range.complete && sigEls.length) {
+    const sigPaths = [];
+    for (const sig of sigEls) {
+      const loc = attr(sig, "BaseLoc");
+      if (loc) sigPaths.push(resolvePath(signaturesPath, loc));
+    }
+    if (sigPaths.length) await ensureEntries(zip, sigPaths);
+  }
 
-  for (const sig of children(sigsRoot, "Signature")) {
+  for (const sig of sigEls) {
     const sigBaseLoc = attr(sig, "BaseLoc");
     if (!sigBaseLoc) continue;
     const sigPath = resolvePath(signaturesPath, sigBaseLoc);
@@ -185,6 +201,7 @@ export async function parseSignatures(signaturesPath, zip) {
       const sealBaseLoc = text(child(sealEl, "BaseLoc"));
       if (sealBaseLoc) {
         const sealPath = resolvePath(sigPath, sealBaseLoc);
+        await ensureEntry(zip, sealPath);
         const sealBytes = readEntrySync(zip, sealPath);
         if (sealBytes) {
           const pic = extractSealPicture(sealBytes);
@@ -208,8 +225,11 @@ export async function parseSignatures(signaturesPath, zip) {
     const signedValue = child(sigRoot, "SignedValue");
     if (signedValue) {
       signedValuePath = text(signedValue);
-      if (signedValuePath)
-        svBytes = readEntrySync(zip, resolvePath(sigPath, signedValuePath));
+      if (signedValuePath) {
+        const svFull = resolvePath(sigPath, signedValuePath);
+        await ensureEntry(zip, svFull);
+        svBytes = readEntrySync(zip, svFull);
+      }
     }
 
     if (!sealDataUrl && !sealOfd && svBytes) {

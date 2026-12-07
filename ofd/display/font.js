@@ -1,4 +1,4 @@
-import { readEntrySync } from "../core/zip.js";
+import { ensureEntry, readEntrySync } from "../core/zip.js";
 import { resolvePath } from "../shared/path.js";
 
 // ==================== SVG 渲染 ====================
@@ -397,6 +397,7 @@ async function loadFontFace(familyName, fontId) {
   if (emb && emb._zip && emb.fontFile) {
     try {
       const fontPath = resolvePath(emb.baseDir + "/_.x", emb.fontFile);
+      await ensureEntry(emb._zip, fontPath);
       const bytes = readEntrySync(emb._zip, fontPath);
       if (bytes) {
         // 必须传 bytes 本身：Stored 条目是 ZIP 的 subarray，bytes.buffer 会从 ZIP 头开始解析

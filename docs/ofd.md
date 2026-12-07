@@ -84,6 +84,15 @@ Two more render-result caches sit on top:
 
 > Both caches are implemented by the module's `LRUCache` class (`ofd/shared/lru.js`): on hit the key moves to the tail; on overflow **the single oldest entry is evicted** (standard LRU).
 
+### HTTP HEAD + Range chunked loading (progressive display)
+
+When `OFD.load(url, opts)` is called with a URL, the engine first issues a `HEAD` request to inspect `Content-Length` and `Accept-Ranges`, automatically enabling chunked loading for files larger than 64 KB when byte ranges are supported:
+
+1. Fetches the ZIP EOCD and Central Directory from the tail via aligned `Range` requests, then downloads only document metadata and the XML/images/embedded fonts needed for the currently viewed page so the first page renders immediately;
+2. Remaining chunks download progressively in the background with shared in-flight deduplication against on-demand page/signature reads;
+3. Accepts optional `opts`: `{ range, chunkSize, minRangeSize, background, concurrency, onProgress, signal }`, and provides `OFD.close(ofd)` to abort in-flight background slices when switching or closing documents;
+4. Automatically falls back to a full download (without redundant retries) if the server reports `Accept-Ranges: none` or responds `200 OK` to a `Range` request.
+
 ### SVG vector rendering
 
 SVG rather than Canvas:

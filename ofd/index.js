@@ -4,6 +4,7 @@ import { decodeEntities, expandDelta, parseXml } from "./core/parser.js";
 import { verifySignature } from "./core/verify.js";
 import { base64ToBytes, readEntry, readEntryText } from "./core/zip.js";
 import {
+  close,
   getDocumentInfo,
   getPageCount,
   getPageDimensions,
@@ -20,6 +21,7 @@ import { getLastProfile, setProfiling } from "./shared/util.js";
 // ==================== 公开 API ====================
 const OFD = {
   load,
+  close,
   renderPage,
   renderPageToString,
   renderAll,

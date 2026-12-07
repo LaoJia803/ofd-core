@@ -84,6 +84,15 @@ SM2 验签使用 `sm-crypto` npm 包，构建时打进产物（仅 devDependency
 
 > 两类缓存（页面 SVG 缓存、简写路径缓存）均由模块内的 `LRUCache` 类（`ofd/shared/lru.js`）实现：命中时把键移到队尾，容量超限时**淘汰最旧的一个条目**（标准 LRU），不是批量清理。
 
+### HTTP HEAD + Range 切片加载（边下载边展示）
+
+通过 URL 调用 `OFD.load(url, opts)` 时，引擎默认先发送 `HEAD` 请求探测 `Content-Length` 与 `Accept-Ranges`，对大于 64 KB 且服务端支持字节范围请求的文件自动启用切片加载：
+
+1. 按切片边界通过 `Range` 拉取文件尾部 EOCD 与 ZIP 中央目录，仅按需下载文档元数据与当前浏览页所需的 XML、图片和内嵌字体，首屏即可渲染；
+2. 其余切片在后台低并发渐进下载，与前台翻页/验签的按需请求共享去重表，避免重复下载；
+3. 支持可选参数 `opts`：`{ range, chunkSize, minRangeSize, background, concurrency, onProgress, signal }`，切换或关闭文档时可调用 `OFD.close(ofd)` 中止后台切片；
+4. 若服务端不支持 `Range`（返回 `Accept-Ranges: none` 或对范围请求回 200），自动无缝回退整包加载，不产生多余请求。
+
 ### SVG 矢量渲染
 
 选择 SVG 而非 Canvas 作为渲染目标：
