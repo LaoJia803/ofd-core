@@ -12,7 +12,9 @@ import { buildShadingDict, gradientAlpha, gradientColorAt, parseGradient } from 
 /* ------------------------- 状态与资源 ------------------------- */
 // 提取元素的 mix-blend-mode（OFD 注释常用 Darken，保持文字在深色高亮下可见）
 function blendOf(el) {
-  const m = /mix-blend-mode\s*:\s*([a-zA-Z]+)/.exec(el.attrs.style || '');
+  const st = el.attrs.style;
+  if (!st || st.indexOf('mix-blend-mode') < 0) return null;
+  const m = /mix-blend-mode\s*:\s*([a-zA-Z]+)/.exec(st);
   const b = m ? m[1].toLowerCase() : '';
   return b && b !== 'normal' ? b : null;
 }
@@ -141,12 +143,27 @@ function registerClip(el, ctx) {
   }
   ctx.clips.set(id, shapes);
 }
-function collectClips(root, ctx) {
+// 单遍遍历收集裁剪路径与渐变定义，避免对整棵 SVG 树做多遍遍历
+function collectDefs(root, ctx) {
   (function walk(el) {
-    for (const c of el.children) {
+    const ch = el.children;
+    for (let i = 0; i < ch.length; i++) {
+      const c = ch[i];
+      const t = c.tag;
       // parseSvgXml 已把标签名转小写：clipPath → clippath
-      if (c.tag === 'clippath') registerClip(c, ctx);
-      walk(c);
+      if (t === 'clippath') {
+        registerClip(c, ctx);
+        continue;
+      }
+      if (t === 'lineargradient' || t === 'radialgradient') {
+        const id = c.attrs.id;
+        if (id && !ctx.gradientDefs.has(id)) {
+          const g = parseGradient(c);
+          if (g) ctx.gradientDefs.set(id, g);
+        }
+        continue;
+      }
+      if (c.children.length) walk(c);
     }
   })(root);
 }
@@ -256,14 +273,20 @@ function glyphMatrix(m, x, y, font, rot) {
   }
   return tm;
 }
+// 格式化 6 元矩阵为 PDF 算子前缀（避免 tm.map(fmtNum).join(' ') 的数组分配）
+function fmtMat(tm) {
+  return fmtNum(tm[0]) + ' ' + fmtNum(tm[1]) + ' ' + fmtNum(tm[2]) + ' ' +
+    fmtNum(tm[3]) + ' ' + fmtNum(tm[4]) + ' ' + fmtNum(tm[5]);
+}
 // 单字符输出；合成粗体沿线方向微移再画一遍
 function pushGlyph(parts, font, ch, tm, size) {
   const hex = encodeChar(font, ch);
-  parts.push(tm.map(fmtNum).join(' ') + ' Tm');
+  parts.push(fmtMat(tm) + ' Tm');
   parts.push('<' + hex + '> Tj');
   if (font.syntheticBold) {
     const dx = tm[0] * size * 0.025, dy = tm[1] * size * 0.025;
-    parts.push([tm[0], tm[1], tm[2], tm[3], tm[4] + dx, tm[5] + dy].map(fmtNum).join(' ') + ' Tm');
+    parts.push(fmtNum(tm[0]) + ' ' + fmtNum(tm[1]) + ' ' + fmtNum(tm[2]) + ' ' +
+      fmtNum(tm[3]) + ' ' + fmtNum(tm[4] + dx) + ' ' + fmtNum(tm[5] + dy) + ' Tm');
     parts.push('<' + hex + '> Tj');
   }
 }
@@ -306,8 +329,8 @@ function renderText(el, ctx, parts) {
   parts.push(fmtNum(fill.r / 255) + ' ' + fmtNum(fill.g / 255) + ' ' + fmtNum(fill.b / 255) + ' rg');
   for (let ti = 0; ti < textRuns.length; ti++) {
     const ts = textRuns[ti];
-    const chars = Array.from(ts.text);
-    if (!chars.length) continue;
+    const txt = ts.text;
+    if (!txt) continue;
     const xs = numList(ts.x);
     const ys = numList(ts.y);
     const rot = parseRotate(ts.transform);
@@ -317,13 +340,30 @@ function renderText(el, ctx, parts) {
       const x0 = xs[0] || 0;
       const y0 = ys[0] || 0;
       const tm = glyphMatrix(m, x0, y0, font, rot);
-      parts.push(tm.map(fmtNum).join(' ') + ' Tm');
-      parts.push('<' + chars.map(c => encodeChar(font, c)).join('') + '> Tj');
+      parts.push(fmtMat(tm) + ' Tm');
+      let hex = '';
+      for (const c of txt) hex += encodeChar(font, c);
+      parts.push('<' + hex + '> Tj');
     } else {
-      for (let i = 0; i < chars.length; i++) {
-        const x = i < xs.length ? xs[i] : (xs.length ? xs[xs.length - 1] : 0);
-        const y = i < ys.length ? ys[i] : (ys.length ? ys[ys.length - 1] : 0);
-        pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
+      // 检查是否含代理对（极少见）：无代理对时按 UTF-16 索引直接遍历，省去 Array.from 分配
+      let hasSurrogate = false;
+      for (let k = 0; k < txt.length; k++) {
+        const cc = txt.charCodeAt(k);
+        if (cc >= 0xd800 && cc <= 0xdfff) { hasSurrogate = true; break; }
+      }
+      if (!hasSurrogate) {
+        for (let i = 0; i < txt.length; i++) {
+          const x = i < xs.length ? xs[i] : (xs.length ? xs[xs.length - 1] : 0);
+          const y = i < ys.length ? ys[i] : (ys.length ? ys[ys.length - 1] : 0);
+          pushGlyph(parts, font, txt[i], glyphMatrix(m, x, y, font, rot), fontSize);
+        }
+      } else {
+        const chars = Array.from(txt);
+        for (let i = 0; i < chars.length; i++) {
+          const x = i < xs.length ? xs[i] : (xs.length ? xs[xs.length - 1] : 0);
+          const y = i < ys.length ? ys[i] : (ys.length ? ys[ys.length - 1] : 0);
+          pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
+        }
       }
     }
   }
@@ -354,19 +394,33 @@ async function renderImage(el, ctx, parts) {
   parts.push('/' + name + ' Do');
   parts.push('Q');
 }
-async function renderGroup(el, ctx, parts) {
-  const m = parseTransform(el.attrs.transform || '');
-  const op = parseFloat(el.attrs.opacity);
+// 同步快路径：仅在遇到 <image> 时才返回 Promise，避免对数千个 <g>/<path>/<text> 创建微任务
+function renderGroup(el, ctx, parts) {
+  const m = el.attrs.transform ? parseTransform(el.attrs.transform) : null;
+  const op = el.attrs.opacity ? parseFloat(el.attrs.opacity) : NaN;
   const gs = ensureGState(op && op < 1 ? op : null, blendOf(el), ctx);
-  const hasM = m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 1 || m[4] !== 0 || m[5] !== 0;
+  const hasM = m && (m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 1 || m[4] !== 0 || m[5] !== 0);
   const clipId = parseClipRef(el.attrs['clip-path']);
   parts.push('q');
-  if (hasM) parts.push(m.map(fmtNum).join(' ') + ' cm');
+  if (hasM) parts.push(fmtMat(m) + ' cm');
   // 裁剪区在元素自身的用户空间内（随 transform 一起移动）
   if (clipId) emitClip(clipId, ctx, parts);
   if (gs) parts.push('/' + gs + ' gs');
-  for (const child of el.children) await renderElement(child, ctx, parts);
+  const ch = el.children;
+  for (let i = 0; i < ch.length; i++) {
+    const r = renderElement(ch[i], ctx, parts);
+    if (r) {
+      return r.then(async () => {
+        for (let j = i + 1; j < ch.length; j++) {
+          const next = renderElement(ch[j], ctx, parts);
+          if (next) await next;
+        }
+        parts.push('Q');
+      });
+    }
+  }
   parts.push('Q');
+  return null;
 }
 function renderShape(el, ctx, parts) {
   switch (el.tag) {
@@ -378,9 +432,9 @@ function renderShape(el, ctx, parts) {
     default: break; // clippath / defs / gradient 等仅登记不绘制
   }
 }
-async function renderElement(el, ctx, parts) {
-  if (el.tag === 'g') { await renderGroup(el, ctx, parts); return; }
-  if (el.tag === 'image') { await renderImage(el, ctx, parts); return; }
+function renderElement(el, ctx, parts) {
+  if (el.tag === 'g') return renderGroup(el, ctx, parts);
+  if (el.tag === 'image') return renderImage(el, ctx, parts);
   // 其余图元若带 clip-path：在裁剪区生效时包一层 q/Q
   const clipId = parseClipRef(el.attrs['clip-path']);
   if (clipId && ctx.clips && ctx.clips.has(clipId)) {
@@ -389,27 +443,14 @@ async function renderElement(el, ctx, parts) {
       parts.push('q', ...probe);
       renderShape(el, ctx, parts);
       parts.push('Q');
-      return;
+      return null;
     }
   }
   renderShape(el, ctx, parts);
+  return null;
 }
 
 /* ------------------------- 入口 ------------------------- */
-// 收集 <defs> 里的渐变定义
-function collectGradients(root, ctx) {
-  (function walk(el) {
-    if (el.tag === 'lineargradient' || el.tag === 'radialgradient') {
-      const id = el.attrs.id;
-      if (id && !ctx.gradientDefs.has(id)) {
-        const g = parseGradient(el);
-        if (g) ctx.gradientDefs.set(id, g);
-      }
-      return;
-    }
-    for (const c of el.children) walk(c);
-  })(root);
-}
 // SVG 字符串（mm 坐标、Y 向下）→ 单页 PDF 内容流
 export async function svgToContentStream(svgStr, pageWmm, pageHmm, ctx) {
   ctx = ctx || {};
@@ -427,14 +468,17 @@ export async function svgToContentStream(svgStr, pageWmm, pageHmm, ctx) {
   ctx.pageW = pageWmm;
   ctx.pageH = pageHmm;
   const root = parseSvgXml(svgStr);
-  collectClips(root, ctx);
-  collectGradients(root, ctx);
+  collectDefs(root, ctx);
   const parts = [];
   const pageHpt = pageHmm * MM_TO_PT;
   // 全局变换：mm → pt（2.8346 倍）并翻转 Y（PDF 原点在左下）
   parts.push('q');
   parts.push(fmtNum(MM_TO_PT) + ' 0 0 ' + fmtNum(-MM_TO_PT) + ' 0 ' + fmtNum(pageHpt) + ' cm');
-  for (const child of root.children) await renderElement(child, ctx, parts);
+  const ch = root.children;
+  for (let i = 0; i < ch.length; i++) {
+    const r = renderElement(ch[i], ctx, parts);
+    if (r) await r;
+  }
   parts.push('Q');
   return parts.join('\n');
 }

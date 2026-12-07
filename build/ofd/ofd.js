@@ -3012,31 +3012,39 @@
     if (v == null || v === "") return dflt;
     return v === "true" || v === "1";
   }
-  function parseBox(str) {
-    if (!str) return { x: 0, y: 0, w: 0, h: 0 };
-    const n = str.length;
-    let i = 0;
-    const next = () => {
+  function parseBoxSlice(str, i, n) {
+    let x = 0, y = 0, w = 0, h = 0;
+    for (let k = 0; k < 4; k++) {
       while (i < n && str.charCodeAt(i) <= 32) i++;
-      if (i >= n) return 0;
+      if (i >= n) break;
       const s = i;
       while (i < n && str.charCodeAt(i) > 32) i++;
-      return Number(str.slice(s, i)) || 0;
-    };
-    return { x: next(), y: next(), w: next(), h: next() };
+      const v = Number(str.slice(s, i)) || 0;
+      if (k === 0) x = v;
+      else if (k === 1) y = v;
+      else if (k === 2) w = v;
+      else h = v;
+    }
+    return { x, y, w, h };
+  }
+  function parseBox(str) {
+    if (!str) return { x: 0, y: 0, w: 0, h: 0 };
+    return parseBoxSlice(str, 0, str.length);
+  }
+  function parseMatrixSlice(str, i, n) {
+    const m = [0, 0, 0, 0, 0, 0];
+    for (let k = 0; k < 6; k++) {
+      while (i < n && str.charCodeAt(i) <= 32) i++;
+      if (i >= n) break;
+      const s = i;
+      while (i < n && str.charCodeAt(i) > 32) i++;
+      m[k] = Number(str.slice(s, i)) || 0;
+    }
+    return m;
   }
   function parseMatrix(str) {
     if (!str) return null;
-    const n = str.length;
-    let i = 0;
-    const next = () => {
-      while (i < n && str.charCodeAt(i) <= 32) i++;
-      if (i >= n) return 0;
-      const s = i;
-      while (i < n && str.charCodeAt(i) > 32) i++;
-      return Number(str.slice(s, i)) || 0;
-    };
-    return [next(), next(), next(), next(), next(), next()];
+    return parseMatrixSlice(str, 0, str.length);
   }
 
   // ofd/core/parser.js
@@ -3083,12 +3091,15 @@
         let e = gt < 0 ? n : gt;
         while (s < e && str.charCodeAt(s) <= 32) s++;
         while (e > s && str.charCodeAt(e - 1) <= 32) e--;
-        const name = str.slice(s, e);
         const top = stack[stack.length - 1];
-        if (stack.length > 1 && name && top.tag !== name && stripNs(top.tag) !== stripNs(name)) {
-          throw new Error(
-            "XML 解析错误: 标签不匹配 <" + top.tag + "> 与 </" + name + ">（位置 " + lt + "）"
-          );
+        const nameLen = e - s;
+        if (stack.length > 1 && nameLen > 0 && !(top.tag.length === nameLen && str.startsWith(top.tag, s))) {
+          const name = str.slice(s, e);
+          if (stripNs(top.tag) !== stripNs(name)) {
+            throw new Error(
+              "XML 解析错误: 标签不匹配 <" + top.tag + "> 与 </" + name + ">（位置 " + lt + "）"
+            );
+          }
         }
         stack.pop();
         i = gt < 0 ? n : gt + 1;
@@ -3437,8 +3448,13 @@
   function bitRev16(v, bits) {
     return (BIT_REV8[v & 255] << 8 | BIT_REV8[v >>> 8 & 255]) >>> 16 - bits;
   }
+  var _huffCounts = new Int32Array(16);
+  var _huffOffsets = new Int32Array(16);
+  var _huffRootSubBits = new Uint8Array(ROOT_SIZE);
+  var _huffSymCodes = new Uint16Array(288);
   function buildHuffTable(lengths, numSyms, tableBuf) {
-    const counts = new Int32Array(16);
+    const counts = _huffCounts;
+    counts.fill(0);
     let maxLen = 0;
     for (let i = 0; i < numSyms; i++) {
       const l = lengths[i];
@@ -3448,14 +3464,16 @@
       }
     }
     if (maxLen === 0) return null;
-    const offsets = new Int32Array(16);
+    const offsets = _huffOffsets;
     let code = 0;
     for (let bits = 1; bits <= 15; bits++) {
       code = code + counts[bits - 1] << 1;
       offsets[bits] = code;
     }
-    const rootSubBits = new Uint8Array(ROOT_SIZE);
-    const symCodes = new Uint16Array(numSyms);
+    const rootSubBits = _huffRootSubBits;
+    const hasSub = maxLen > ROOT_BITS;
+    if (hasSub) rootSubBits.fill(0);
+    const symCodes = _huffSymCodes;
     for (let sym = 0; sym < numSyms; sym++) {
       const len = lengths[sym];
       if (!len) continue;
@@ -3469,17 +3487,21 @@
       }
     }
     let totalSize = ROOT_SIZE;
-    for (let i = 0; i < ROOT_SIZE; i++) {
-      if (rootSubBits[i]) totalSize += 1 << rootSubBits[i];
+    if (hasSub) {
+      for (let i = 0; i < ROOT_SIZE; i++) {
+        if (rootSubBits[i]) totalSize += 1 << rootSubBits[i];
+      }
     }
     const table = tableBuf && tableBuf.length >= totalSize ? tableBuf : new Int32Array(totalSize);
     table.fill(0, 0, totalSize);
-    let nextSub = ROOT_SIZE;
-    for (let i = 0; i < ROOT_SIZE; i++) {
-      const sb = rootSubBits[i];
-      if (sb) {
-        table[i] = -(nextSub << 4 | sb);
-        nextSub += 1 << sb;
+    if (hasSub) {
+      let nextSub = ROOT_SIZE;
+      for (let i = 0; i < ROOT_SIZE; i++) {
+        const sb = rootSubBits[i];
+        if (sb) {
+          table[i] = -(nextSub << 4 | sb);
+          nextSub += 1 << sb;
+        }
       }
     }
     for (let sym = 0; sym < numSyms; sym++) {
@@ -3690,56 +3712,52 @@
           _dynDistBuf
         );
       }
-      for (; ; ) {
+      const safeSrcEnd = srcLen - 8;
+      let outSafeEnd = out.length - 258;
+      let blockDone = false;
+      while (pos <= safeSrcEnd && outPos <= outSafeEnd) {
         if (bitCnt < 15) {
-          if (pos + 2 <= srcLen) {
-            bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
-            pos += 2;
-            bitCnt += 16;
-          } else {
-            while (bitCnt <= 16 && pos < srcLen) {
-              bitBuf |= src[pos++] << bitCnt;
-              bitCnt += 8;
-            }
-          }
+          bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+          pos += 2;
+          bitCnt += 16;
         }
         const e = litTable[bitBuf & ROOT_MASK];
         let sym;
-        if (e >= 0) {
+        if (e > 0) {
           const l = e >>> 16;
-          if (l === 0 || l > bitCnt) throw new Error("DEFLATE 数据损坏");
           bitBuf >>>= l;
           bitCnt -= l;
           sym = e & 65535;
-        } else {
-          if (bitCnt <= ROOT_BITS) throw new Error("DEFLATE 数据损坏");
+        } else if (e < 0) {
           const subOff = -e >>> 4;
           const subMask = (1 << (-e & 15)) - 1;
           const e2 = litTable[subOff + (bitBuf >>> ROOT_BITS & subMask)];
           const l2 = e2 >>> 16;
+          if (l2 === 0) throw new Error("DEFLATE 数据损坏");
           const tl = ROOT_BITS + l2;
-          if (l2 === 0 || tl > bitCnt) throw new Error("DEFLATE 数据损坏");
           bitBuf >>>= tl;
           bitCnt -= tl;
           sym = e2 & 65535;
+        } else {
+          throw new Error("DEFLATE 数据损坏");
         }
         if (sym < 256) {
-          if (outPos >= out.length) ensureOut(1);
           out[outPos++] = sym;
           continue;
         }
-        if (sym === 256) break;
+        if (sym === 256) {
+          blockDone = true;
+          break;
+        }
         const li = sym - 257;
         if (li >= 29) throw new Error("无效的 DEFLATE 长度码");
         let len = LEN_BASE[li];
         const lex = LEN_EXTRA[li];
         if (lex) {
           if (bitCnt < lex) {
-            while (bitCnt <= 16 && pos < srcLen) {
-              bitBuf |= src[pos++] << bitCnt;
-              bitCnt += 8;
-            }
-            if (bitCnt < lex) throw new Error("DEFLATE 长度扩展位截断");
+            bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+            pos += 2;
+            bitCnt += 16;
           }
           len += bitBuf & (1 << lex) - 1;
           bitBuf >>>= lex;
@@ -3747,78 +3765,198 @@
         }
         if (!distTable) throw new Error("DEFLATE 缺少距离霍夫曼表");
         if (bitCnt < 15) {
-          if (pos + 2 <= srcLen) {
-            bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
-            pos += 2;
-            bitCnt += 16;
-          } else {
-            while (bitCnt <= 16 && pos < srcLen) {
-              bitBuf |= src[pos++] << bitCnt;
-              bitCnt += 8;
-            }
-          }
+          bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+          pos += 2;
+          bitCnt += 16;
         }
         const de = distTable[bitBuf & ROOT_MASK];
         let dsym;
-        if (de >= 0) {
+        if (de > 0) {
           const dl = de >>> 16;
-          if (dl === 0 || dl > bitCnt) throw new Error("DEFLATE 距离解码失败");
           bitBuf >>>= dl;
           bitCnt -= dl;
           dsym = de & 65535;
-        } else {
-          if (bitCnt <= ROOT_BITS) throw new Error("DEFLATE 距离解码失败");
+        } else if (de < 0) {
           const subOff = -de >>> 4;
           const subMask = (1 << (-de & 15)) - 1;
           const de2 = distTable[subOff + (bitBuf >>> ROOT_BITS & subMask)];
           const dl2 = de2 >>> 16;
+          if (dl2 === 0) throw new Error("DEFLATE 距离解码失败");
           const dtl = ROOT_BITS + dl2;
-          if (dl2 === 0 || dtl > bitCnt) throw new Error("DEFLATE 距离解码失败");
           bitBuf >>>= dtl;
           bitCnt -= dtl;
           dsym = de2 & 65535;
+        } else {
+          throw new Error("DEFLATE 距离解码失败");
         }
         if (dsym >= 30) throw new Error("无效的 DEFLATE 距离码");
         let dist = DIST_BASE[dsym];
         const dex = DIST_EXTRA[dsym];
         if (dex) {
           if (bitCnt < dex) {
-            while (bitCnt <= 16 && pos < srcLen) {
-              bitBuf |= src[pos++] << bitCnt;
-              bitCnt += 8;
-            }
-            if (bitCnt < dex) throw new Error("DEFLATE 距离扩展位截断");
+            bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+            pos += 2;
+            bitCnt += 16;
           }
           dist += bitBuf & (1 << dex) - 1;
           bitBuf >>>= dex;
           bitCnt -= dex;
         }
         if (dist > outPos) throw new Error("DEFLATE 回溯距离越界");
-        if (outPos + len > out.length) ensureOut(len);
         if (dist === 1) {
+          const b = out[outPos - 1];
           if (len <= 16) {
-            const b = out[outPos - 1];
             for (let k = 0; k < len; k++) out[outPos + k] = b;
           } else {
-            out.fill(out[outPos - 1], outPos, outPos + len);
+            out.fill(b, outPos, outPos + len);
           }
           outPos += len;
         } else if (len <= dist) {
           if (len <= 64) {
-            let srcP = outPos - dist;
+            const srcP = outPos - dist;
             for (let k = 0; k < len; k++) out[outPos + k] = out[srcP + k];
           } else {
             out.copyWithin(outPos, outPos - dist, outPos - dist + len);
           }
           outPos += len;
         } else {
-          let end = outPos + len;
+          const end = outPos + len;
           while (outPos < end) {
             out[outPos] = out[outPos - dist];
             outPos++;
           }
         }
       }
+      if (!blockDone)
+        for (; ; ) {
+          if (bitCnt < 15) {
+            if (pos + 2 <= srcLen) {
+              bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+              pos += 2;
+              bitCnt += 16;
+            } else {
+              while (bitCnt <= 16 && pos < srcLen) {
+                bitBuf |= src[pos++] << bitCnt;
+                bitCnt += 8;
+              }
+            }
+          }
+          const e = litTable[bitBuf & ROOT_MASK];
+          let sym;
+          if (e >= 0) {
+            const l = e >>> 16;
+            if (l === 0 || l > bitCnt) throw new Error("DEFLATE 数据损坏");
+            bitBuf >>>= l;
+            bitCnt -= l;
+            sym = e & 65535;
+          } else {
+            if (bitCnt <= ROOT_BITS) throw new Error("DEFLATE 数据损坏");
+            const subOff = -e >>> 4;
+            const subMask = (1 << (-e & 15)) - 1;
+            const e2 = litTable[subOff + (bitBuf >>> ROOT_BITS & subMask)];
+            const l2 = e2 >>> 16;
+            const tl = ROOT_BITS + l2;
+            if (l2 === 0 || tl > bitCnt) throw new Error("DEFLATE 数据损坏");
+            bitBuf >>>= tl;
+            bitCnt -= tl;
+            sym = e2 & 65535;
+          }
+          if (sym < 256) {
+            if (outPos >= out.length) ensureOut(1);
+            out[outPos++] = sym;
+            continue;
+          }
+          if (sym === 256) break;
+          const li = sym - 257;
+          if (li >= 29) throw new Error("无效的 DEFLATE 长度码");
+          let len = LEN_BASE[li];
+          const lex = LEN_EXTRA[li];
+          if (lex) {
+            if (bitCnt < lex) {
+              while (bitCnt <= 16 && pos < srcLen) {
+                bitBuf |= src[pos++] << bitCnt;
+                bitCnt += 8;
+              }
+              if (bitCnt < lex) throw new Error("DEFLATE 长度扩展位截断");
+            }
+            len += bitBuf & (1 << lex) - 1;
+            bitBuf >>>= lex;
+            bitCnt -= lex;
+          }
+          if (!distTable) throw new Error("DEFLATE 缺少距离霍夫曼表");
+          if (bitCnt < 15) {
+            if (pos + 2 <= srcLen) {
+              bitBuf |= (src[pos] | src[pos + 1] << 8) << bitCnt;
+              pos += 2;
+              bitCnt += 16;
+            } else {
+              while (bitCnt <= 16 && pos < srcLen) {
+                bitBuf |= src[pos++] << bitCnt;
+                bitCnt += 8;
+              }
+            }
+          }
+          const de = distTable[bitBuf & ROOT_MASK];
+          let dsym;
+          if (de >= 0) {
+            const dl = de >>> 16;
+            if (dl === 0 || dl > bitCnt) throw new Error("DEFLATE 距离解码失败");
+            bitBuf >>>= dl;
+            bitCnt -= dl;
+            dsym = de & 65535;
+          } else {
+            if (bitCnt <= ROOT_BITS) throw new Error("DEFLATE 距离解码失败");
+            const subOff = -de >>> 4;
+            const subMask = (1 << (-de & 15)) - 1;
+            const de2 = distTable[subOff + (bitBuf >>> ROOT_BITS & subMask)];
+            const dl2 = de2 >>> 16;
+            const dtl = ROOT_BITS + dl2;
+            if (dl2 === 0 || dtl > bitCnt) throw new Error("DEFLATE 距离解码失败");
+            bitBuf >>>= dtl;
+            bitCnt -= dtl;
+            dsym = de2 & 65535;
+          }
+          if (dsym >= 30) throw new Error("无效的 DEFLATE 距离码");
+          let dist = DIST_BASE[dsym];
+          const dex = DIST_EXTRA[dsym];
+          if (dex) {
+            if (bitCnt < dex) {
+              while (bitCnt <= 16 && pos < srcLen) {
+                bitBuf |= src[pos++] << bitCnt;
+                bitCnt += 8;
+              }
+              if (bitCnt < dex) throw new Error("DEFLATE 距离扩展位截断");
+            }
+            dist += bitBuf & (1 << dex) - 1;
+            bitBuf >>>= dex;
+            bitCnt -= dex;
+          }
+          if (dist > outPos) throw new Error("DEFLATE 回溯距离越界");
+          if (outPos + len > out.length) ensureOut(len);
+          if (dist === 1) {
+            if (len <= 16) {
+              const b = out[outPos - 1];
+              for (let k = 0; k < len; k++) out[outPos + k] = b;
+            } else {
+              out.fill(out[outPos - 1], outPos, outPos + len);
+            }
+            outPos += len;
+          } else if (len <= dist) {
+            if (len <= 64) {
+              let srcP = outPos - dist;
+              for (let k = 0; k < len; k++) out[outPos + k] = out[srcP + k];
+            } else {
+              out.copyWithin(outPos, outPos - dist, outPos - dist + len);
+            }
+            outPos += len;
+          } else {
+            let end = outPos + len;
+            while (outPos < end) {
+              out[outPos] = out[outPos - dist];
+              outPos++;
+            }
+          }
+        }
     } while (!bfinal);
     return outPos === out.length ? out : out.subarray(0, outPos);
   }
@@ -3986,9 +4124,7 @@
     }
     return out;
   }
-  function fastParseRgb8(str, a) {
-    const n = str.length;
-    let i = 0;
+  function fastParseRgb8Slice(str, i, n, a) {
     let c0 = 0, c1 = 0, c2 = 0;
     let count = 0;
     while (i < n) {
@@ -4026,6 +4162,9 @@
     }
     if (count === 0) return null;
     return { r: c0, g: c1, b: c2, a };
+  }
+  function fastParseRgb8(str, a) {
+    return fastParseRgb8Slice(str, 0, str.length, a);
   }
   function colorFromComponents(vals, cs, a) {
     const type = (cs && cs.type || "RGB").toUpperCase();
@@ -4551,6 +4690,22 @@
       clips: parseClips(el, ctx)
     };
   }
+  function decodeSlice(str, vs, ve) {
+    const raw = str.slice(vs, ve);
+    return raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+  }
+  function parseBoolSlice(str, vs, ve, dflt) {
+    const len = ve - vs;
+    if (len <= 0) return dflt;
+    if (len === 1) return str.charCodeAt(vs) === 49;
+    if (len === 4) return str.startsWith("true", vs);
+    return false;
+  }
+  function parseNumSlice(str, vs, ve, dflt) {
+    if (ve <= vs) return dflt;
+    const n = parseFloat(str.slice(vs, ve));
+    return isFinite(n) ? n : dflt;
+  }
   function scanAttrs(str, i, n, onAttr) {
     let selfClosing = false;
     while (i < n) {
@@ -4578,13 +4733,13 @@
           break;
         i++;
       }
-      const an = str.slice(anStart, i);
+      const anEnd = i;
       while (i < n) {
         cc = str.charCodeAt(i);
         if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
         i++;
       }
-      let val = "";
+      let vs = i, ve = i;
       if (i < n && str.charCodeAt(i) === 61) {
         i++;
         while (i < n) {
@@ -4597,27 +4752,363 @@
           if (cc === 34 || cc === 39) {
             const q = cc === 34 ? '"' : "'";
             const qe = str.indexOf(q, i + 1);
-            const raw = str.slice(i + 1, qe < 0 ? n : qe);
-            val = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+            vs = i + 1;
+            ve = qe < 0 ? n : qe;
             i = qe < 0 ? n : qe + 1;
           } else {
-            const vs = i;
+            vs = i;
             while (i < n) {
               cc = str.charCodeAt(i);
               if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
                 break;
               i++;
             }
-            const raw = str.slice(vs, i);
-            val = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+            ve = i;
           }
         }
-      } else if (!an) {
+      } else if (anEnd === anStart) {
         continue;
       }
-      if (onAttr) onAttr(an, val);
+      if (onAttr) onAttr(str.slice(anStart, anEnd), decodeSlice(str, vs, ve));
     }
     return selfClosing ? -i : i;
+  }
+  function scanTextCodeAttrs(str, i, n, tc) {
+    let selfClosing = false;
+    while (i < n) {
+      let cc = str.charCodeAt(i);
+      while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+        if (++i >= n) break;
+        cc = str.charCodeAt(i);
+      }
+      if (i >= n) break;
+      if (cc === 62) {
+        i++;
+        break;
+      }
+      if (cc === 47) {
+        selfClosing = true;
+        i++;
+        if (i < n && str.charCodeAt(i) === 62) i++;
+        break;
+      }
+      const anStart = i;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+        i++;
+      }
+      const anLen = i - anStart;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      let vs = i, ve = i;
+      if (i < n && str.charCodeAt(i) === 61) {
+        i++;
+        while (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+          i++;
+        }
+        if (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc === 34 || cc === 39) {
+            const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+            vs = i + 1;
+            ve = qe < 0 ? n : qe;
+            i = qe < 0 ? n : qe + 1;
+          } else {
+            vs = i;
+            while (i < n) {
+              cc = str.charCodeAt(i);
+              if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+              i++;
+            }
+            ve = i;
+          }
+        }
+      } else if (!anLen) {
+        continue;
+      }
+      const c0 = str.charCodeAt(anStart);
+      if (anLen === 1) {
+        if (c0 === 88) tc.x = parseNumSlice(str, vs, ve, 0);
+        else if (c0 === 89) tc.y = parseNumSlice(str, vs, ve, 0);
+      } else if (anLen === 6 && c0 === 68) {
+        if (str.startsWith("DeltaX", anStart)) tc.deltaX = decodeSlice(str, vs, ve);
+        else if (str.startsWith("DeltaY", anStart)) tc.deltaY = decodeSlice(str, vs, ve);
+      }
+    }
+    return selfClosing ? -i : i;
+  }
+  function scanTextObjAttrs(str, i, n, obj) {
+    let selfClosing = false;
+    while (i < n) {
+      let cc = str.charCodeAt(i);
+      while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+        if (++i >= n) break;
+        cc = str.charCodeAt(i);
+      }
+      if (i >= n) break;
+      if (cc === 62) {
+        i++;
+        break;
+      }
+      if (cc === 47) {
+        selfClosing = true;
+        i++;
+        if (i < n && str.charCodeAt(i) === 62) i++;
+        break;
+      }
+      const anStart = i;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+        i++;
+      }
+      const anLen = i - anStart;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      let vs = i, ve = i;
+      if (i < n && str.charCodeAt(i) === 61) {
+        i++;
+        while (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+          i++;
+        }
+        if (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc === 34 || cc === 39) {
+            const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+            vs = i + 1;
+            ve = qe < 0 ? n : qe;
+            i = qe < 0 ? n : qe + 1;
+          } else {
+            vs = i;
+            while (i < n) {
+              cc = str.charCodeAt(i);
+              if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+              i++;
+            }
+            ve = i;
+          }
+        }
+      } else if (!anLen) {
+        continue;
+      }
+      const c0 = str.charCodeAt(anStart);
+      if (anLen === 2 && c0 === 73 && str.charCodeAt(anStart + 1) === 68) {
+        obj.id = decodeSlice(str, vs, ve);
+      } else if (anLen === 8 && c0 === 66 && str.startsWith("Boundary", anStart)) {
+        obj.boundary = ve > vs ? parseBoxSlice(str, vs, ve) : { x: 0, y: 0, w: 0, h: 0 };
+      } else if (anLen === 3 && c0 === 67 && str.startsWith("CTM", anStart)) {
+        obj.ctm = ve > vs ? parseMatrixSlice(str, vs, ve) : null;
+      } else if (anLen === 4) {
+        if (c0 === 70) {
+          if (str.startsWith("Font", anStart)) obj.fontId = decodeSlice(str, vs, ve);
+          else if (str.startsWith("Fill", anStart)) obj.fill = parseBoolSlice(str, vs, ve, true);
+        } else if (c0 === 83 && str.startsWith("Size", anStart)) {
+          obj.size = parseNumSlice(str, vs, ve, null);
+        }
+      } else if (anLen === 6) {
+        if (c0 === 87 && str.startsWith("Weight", anStart)) obj.weight = parseNumSlice(str, vs, ve, 400);
+        else if (c0 === 72 && str.startsWith("HScale", anStart)) obj.hScale = parseNumSlice(str, vs, ve, 1);
+        else if (c0 === 73 && str.startsWith("Italic", anStart)) obj.italic = parseBoolSlice(str, vs, ve, false);
+        else if (c0 === 83 && str.startsWith("Stroke", anStart)) obj.stroke = parseBoolSlice(str, vs, ve, false);
+      } else if (anLen === 9) {
+        if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
+          const dp = decodeSlice(str, vs, ve);
+          if (dp) obj.drawParam = dp;
+        } else if (c0 === 76 && str.startsWith("LineWidth", anStart)) {
+          obj.lineWidth = parseNumSlice(str, vs, ve, null);
+        }
+      } else if (anLen === 13) {
+        if (c0 === 82 && str.startsWith("ReadDirection", anStart)) obj.readDirection = parseNumSlice(str, vs, ve, 0);
+        else if (c0 === 67 && str.startsWith("CharDirection", anStart)) obj.charDirection = parseNumSlice(str, vs, ve, 0);
+      }
+    }
+    return selfClosing ? -i : i;
+  }
+  function scanPathObjAttrs(str, i, n, obj) {
+    let selfClosing = false;
+    while (i < n) {
+      let cc = str.charCodeAt(i);
+      while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+        if (++i >= n) break;
+        cc = str.charCodeAt(i);
+      }
+      if (i >= n) break;
+      if (cc === 62) {
+        i++;
+        break;
+      }
+      if (cc === 47) {
+        selfClosing = true;
+        i++;
+        if (i < n && str.charCodeAt(i) === 62) i++;
+        break;
+      }
+      const anStart = i;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+        i++;
+      }
+      const anLen = i - anStart;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      let vs = i, ve = i;
+      if (i < n && str.charCodeAt(i) === 61) {
+        i++;
+        while (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+          i++;
+        }
+        if (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc === 34 || cc === 39) {
+            const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+            vs = i + 1;
+            ve = qe < 0 ? n : qe;
+            i = qe < 0 ? n : qe + 1;
+          } else {
+            vs = i;
+            while (i < n) {
+              cc = str.charCodeAt(i);
+              if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+              i++;
+            }
+            ve = i;
+          }
+        }
+      } else if (!anLen) {
+        continue;
+      }
+      const c0 = str.charCodeAt(anStart);
+      if (anLen === 2 && c0 === 73 && str.charCodeAt(anStart + 1) === 68) {
+        obj.id = decodeSlice(str, vs, ve);
+      } else if (anLen === 8 && c0 === 66 && str.startsWith("Boundary", anStart)) {
+        obj.boundary = ve > vs ? parseBoxSlice(str, vs, ve) : { x: 0, y: 0, w: 0, h: 0 };
+      } else if (anLen === 3 && c0 === 67 && str.startsWith("CTM", anStart)) {
+        obj.ctm = ve > vs ? parseMatrixSlice(str, vs, ve) : null;
+      } else if (anLen === 4) {
+        if (c0 === 70 && str.startsWith("Fill", anStart)) obj.fill = parseBoolSlice(str, vs, ve, false);
+        else if (c0 === 82 && str.startsWith("Rule", anStart)) obj.rule = decodeSlice(str, vs, ve);
+      } else if (anLen === 6 && c0 === 83 && str.startsWith("Stroke", anStart)) {
+        obj.stroke = parseBoolSlice(str, vs, ve, true);
+      } else if (anLen === 9) {
+        if (c0 === 76 && str.startsWith("LineWidth", anStart)) obj.lineWidth = parseNumSlice(str, vs, ve, null);
+        else if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
+          const dp = decodeSlice(str, vs, ve);
+          if (dp) obj.drawParam = dp;
+        }
+      } else if (anLen === 11 && c0 === 68 && str.startsWith("DashPattern", anStart)) {
+        obj.dash = decodeSlice(str, vs, ve) || null;
+      }
+    }
+    return selfClosing ? -i : i;
+  }
+  var _colorSlot = { vs: -1, ve: -1, alpha: null, cs: null, idx: null };
+  function scanColorAttrs(str, i, n) {
+    _colorSlot.vs = -1;
+    _colorSlot.ve = -1;
+    _colorSlot.alpha = null;
+    _colorSlot.cs = null;
+    _colorSlot.idx = null;
+    let selfClosing = false;
+    while (i < n) {
+      let cc = str.charCodeAt(i);
+      while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+        if (++i >= n) break;
+        cc = str.charCodeAt(i);
+      }
+      if (i >= n) break;
+      if (cc === 62) {
+        i++;
+        break;
+      }
+      if (cc === 47) {
+        selfClosing = true;
+        i++;
+        if (i < n && str.charCodeAt(i) === 62) i++;
+        break;
+      }
+      const anStart = i;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+        i++;
+      }
+      const anLen = i - anStart;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      let vs = i, ve = i;
+      if (i < n && str.charCodeAt(i) === 61) {
+        i++;
+        while (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+          i++;
+        }
+        if (i < n) {
+          cc = str.charCodeAt(i);
+          if (cc === 34 || cc === 39) {
+            const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+            vs = i + 1;
+            ve = qe < 0 ? n : qe;
+            i = qe < 0 ? n : qe + 1;
+          } else {
+            vs = i;
+            while (i < n) {
+              cc = str.charCodeAt(i);
+              if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+              i++;
+            }
+            ve = i;
+          }
+        }
+      } else if (!anLen) {
+        continue;
+      }
+      const c0 = str.charCodeAt(anStart);
+      if (anLen === 5) {
+        if (c0 === 86 && str.startsWith("Value", anStart)) {
+          _colorSlot.vs = vs;
+          _colorSlot.ve = ve;
+        } else if (c0 === 65 && str.startsWith("Alpha", anStart)) _colorSlot.alpha = decodeSlice(str, vs, ve);
+        else if (c0 === 73 && str.startsWith("Index", anStart)) _colorSlot.idx = decodeSlice(str, vs, ve);
+      } else if (anLen === 10 && c0 === 67 && str.startsWith("ColorSpace", anStart)) {
+        _colorSlot.cs = decodeSlice(str, vs, ve);
+      }
+    }
+    return selfClosing ? -i : i;
+  }
+  function resolveScannedColor(str, ctx) {
+    const vs = _colorSlot.vs, ve = _colorSlot.ve;
+    const alpha = _colorSlot.alpha, csId = _colorSlot.cs, idx = _colorSlot.idx;
+    if (vs >= 0 && ve > vs && alpha === null && idx === null) {
+      const cid = csId || ctx.defaultCs || "";
+      const cs = ctx.res && ctx.res.colorSpaces && cid != null ? ctx.res.colorSpaces[cid] : null;
+      if (!cs || (cs.type || "RGB").toUpperCase() === "RGB" && (!(cs.bits > 0) || +cs.bits === 8)) {
+        const fast = fastParseRgb8Slice(str, vs, ve, 1);
+        if (fast) return fast;
+      }
+    }
+    const val = vs >= 0 ? decodeSlice(str, vs, ve) : null;
+    return resolveColorValues(val, alpha, csId, idx, ctx.res, ctx.defaultCs);
   }
   function parseDirectXml(str, pagePath, ctx, isUnit) {
     ctx = normalizeCtx(ctx);
@@ -4768,13 +5259,16 @@
         let e = gt < 0 ? n : gt;
         while (s < e && str.charCodeAt(s) <= 32) s++;
         while (e > s && str.charCodeAt(e - 1) <= 32) e--;
-        const name = str.slice(s, e);
         const depth2 = tagStack.length;
         const top = tagStack[depth2 - 1];
-        if (depth2 > 0 && name && top !== name && stripNs(top) !== stripNs(name)) {
-          throw new Error(
-            "XML 解析错误: 标签不匹配 <" + top + "> 与 </" + name + ">（位置 " + lt + "）"
-          );
+        const nameLen = e - s;
+        if (depth2 > 0 && nameLen > 0 && !(top.length === nameLen && str.startsWith(top, s))) {
+          const name = str.slice(s, e);
+          if (stripNs(top) !== stripNs(name)) {
+            throw new Error(
+              "XML 解析错误: 标签不匹配 <" + top + "> 与 </" + name + ">（位置 " + lt + "）"
+            );
+          }
         }
         if (miniStack) {
           miniStack.pop();
@@ -4860,14 +5354,16 @@
         continue;
       }
       let ti = lt + 1;
+      let colon = -1;
       while (ti < n) {
         const cc = str.charCodeAt(ti);
         if (cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
           break;
+        if (cc === 58 && colon < 0) colon = ti;
         ti++;
       }
-      const rawTag = str.slice(lt + 1, ti);
       if (miniStack) {
+        const rawTag = str.slice(lt + 1, ti);
         curMiniAttrs = {};
         const resEnd2 = scanAttrs(str, ti, n, onMiniAttr);
         const selfClosing = resEnd2 < 0;
@@ -4894,119 +5390,158 @@
           const resEnd2 = scanAttrs(str, ti, n, onUnitAttr);
           unitBoundary = tmpBound != null ? parseBox(tmpBound) : { x: 0, y: 0, w: parseNumAttr(tmpW, 0), h: parseNumAttr(tmpH, 0) };
           rootFound = true;
-          if (resEnd2 > 0) tagStack.push(rawTag);
+          if (resEnd2 > 0) tagStack.push(str.slice(lt + 1, ti));
           i = resEnd2 < 0 ? -resEnd2 : resEnd2;
         } else {
           const resEnd2 = scanAttrs(str, ti, n, null);
           rootFound = true;
-          if (resEnd2 > 0) tagStack.push(rawTag);
+          if (resEnd2 > 0) tagStack.push(str.slice(lt + 1, ti));
           i = resEnd2 < 0 ? -resEnd2 : resEnd2;
         }
         continue;
       }
-      const colon = rawTag.indexOf(":");
-      const tag = colon >= 0 ? rawTag.slice(colon + 1) : rawTag;
-      if (depth === 1) {
-        if (!isUnit && tag === "Template") {
-          tmpTplId = null;
-          tmpZOrder = null;
-          const resEnd2 = scanAttrs(str, ti, n, onTplAttr);
-          templates.push({
-            templateId: tmpTplId,
-            zOrder: tmpZOrder || "Background"
-          });
-          if (resEnd2 > 0) tagStack.push(rawTag);
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-        } else {
-          const resEnd2 = scanAttrs(str, ti, n, null);
-          if (resEnd2 > 0) {
-            tagStack.push(rawTag);
-            if (!isUnit && tag === "Area" && !seenArea) {
-              seenArea = true;
-              inArea = true;
-            } else if (tag === "Content" && (isUnit || !seenContent)) {
-              seenContent = true;
-              inContent = true;
-              if (isUnit) directObjs = null;
-            }
-          }
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-        }
-        continue;
-      }
-      if (depth === 2) {
-        if (inContent && tag === "Layer") {
-          tmpDp = null;
-          const resEnd2 = scanAttrs(str, ti, n, onLayerAttr);
-          const layer = { drawParam: tmpDp || void 0, objects: [] };
-          layers.push(layer);
-          if (resEnd2 > 0) {
-            tagStack.push(rawTag);
-            curLayer = layer;
-          }
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-          continue;
-        }
-        if (!isUnit && inArea && tag === "PhysicalBox" && !seenPhysBox) {
-          seenPhysBox = true;
-          const resEnd2 = scanAttrs(str, ti, n, null);
-          if (resEnd2 < 0) {
-            pageBox = parseBox("");
-          } else {
-            tagStack.push(rawTag);
-            collectingDepth = 3;
-            collectingTarget = 1;
+      const tagStart = colon >= 0 ? colon + 1 : lt + 1;
+      const tagLen = ti - tagStart;
+      const tagC0 = str.charCodeAt(tagStart);
+      if (curObj && depth === objDepth) {
+        if (objKind === 2 && tagLen === 8 && tagC0 === 84 && str.startsWith("TextCode", tagStart)) {
+          const tc = {
+            x: 0,
+            y: 0,
+            deltaX: null,
+            deltaY: null,
+            text: "",
+            codeStart: curCodeOffset
+          };
+          const resEnd3 = scanTextCodeAttrs(str, ti, n, tc);
+          curObj.textCodes.push(tc);
+          if (resEnd3 > 0) {
+            tagStack.push(str.slice(lt + 1, ti));
+            curTextCode = tc;
+            collectingDepth = depth + 1;
+            collectingTarget = 3;
             textBuf = "";
           }
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          i = resEnd3 < 0 ? -resEnd3 : resEnd3;
           continue;
         }
+        if (objKind === 1 && tagLen === 15 && tagC0 === 65 && !seenAbbr && str.startsWith("AbbreviatedData", tagStart)) {
+          seenAbbr = true;
+          const resEnd3 = scanAttrs(str, ti, n, null);
+          if (resEnd3 > 0) {
+            tagStack.push(str.slice(lt + 1, ti));
+            collectingDepth = depth + 1;
+            collectingTarget = 2;
+            textBuf = "";
+          }
+          i = resEnd3 < 0 ? -resEnd3 : resEnd3;
+          continue;
+        }
+        if ((objKind === 1 || objKind === 2) && tagLen === 9 && tagC0 === 70 && !seenFill && str.startsWith("FillColor", tagStart)) {
+          seenFill = true;
+          const resEnd3 = scanColorAttrs(str, ti, n);
+          if (resEnd3 < 0) {
+            curObj.fillColor = resolveScannedColor(str, ctx);
+          } else {
+            const rawTag = str.slice(lt + 1, ti);
+            const attrs = {};
+            if (_colorSlot.vs >= 0) attrs.Value = decodeSlice(str, _colorSlot.vs, _colorSlot.ve);
+            if (_colorSlot.alpha !== null) attrs.Alpha = _colorSlot.alpha;
+            if (_colorSlot.cs !== null) attrs.ColorSpace = _colorSlot.cs;
+            if (_colorSlot.idx !== null) attrs.Index = _colorSlot.idx;
+            miniRoot = { tag: rawTag, attrs, children: [], text: "" };
+            miniStack = [miniRoot];
+            miniKind = 1;
+            tagStack.push(rawTag);
+          }
+          i = resEnd3 < 0 ? -resEnd3 : resEnd3;
+          continue;
+        }
+        if ((objKind === 1 || objKind === 2) && tagLen === 11 && tagC0 === 83 && !seenStroke && str.startsWith("StrokeColor", tagStart)) {
+          seenStroke = true;
+          const resEnd3 = scanColorAttrs(str, ti, n);
+          if (resEnd3 < 0) {
+            curObj.strokeColor = resolveScannedColor(str, ctx);
+          } else {
+            const rawTag = str.slice(lt + 1, ti);
+            const attrs = {};
+            if (_colorSlot.vs >= 0) attrs.Value = decodeSlice(str, _colorSlot.vs, _colorSlot.ve);
+            if (_colorSlot.alpha !== null) attrs.Alpha = _colorSlot.alpha;
+            if (_colorSlot.cs !== null) attrs.ColorSpace = _colorSlot.cs;
+            if (_colorSlot.idx !== null) attrs.Index = _colorSlot.idx;
+            miniRoot = { tag: rawTag, attrs, children: [], text: "" };
+            miniStack = [miniRoot];
+            miniKind = 2;
+            tagStack.push(rawTag);
+          }
+          i = resEnd3 < 0 ? -resEnd3 : resEnd3;
+          continue;
+        }
+        if (objKind === 2 && tagLen === 11 && tagC0 === 67 && str.startsWith("CGTransform", tagStart)) {
+          tmpX = null;
+          tmpY = null;
+          const resEnd3 = scanAttrs(str, ti, n, onCgAttr);
+          if (resEnd3 > 0) {
+            tagStack.push(str.slice(lt + 1, ti));
+            curCgPos = +(tmpX != null ? tmpX : null);
+            curCgCount = +(tmpY != null ? tmpY : null);
+            inCg = true;
+            seenGlyphs = false;
+          }
+          i = resEnd3 < 0 ? -resEnd3 : resEnd3;
+          continue;
+        }
+        if (tagLen === 5 && tagC0 === 67 && !seenClips && str.startsWith("Clips", tagStart)) {
+          seenClips = true;
+          curMiniAttrs = {};
+          const resEnd3 = scanAttrs(str, ti, n, onMiniAttr);
+          if (resEnd3 > 0) {
+            const rawTag = str.slice(lt + 1, ti);
+            miniRoot = { tag: rawTag, attrs: curMiniAttrs, children: [], text: "" };
+            miniStack = [miniRoot];
+            miniKind = 3;
+            tagStack.push(rawTag);
+          }
+          i = resEnd3 < 0 ? -resEnd3 : resEnd3;
+          continue;
+        }
+        const resEnd2 = scanAttrs(str, ti, n, null);
+        if (resEnd2 > 0) tagStack.push(str.slice(lt + 1, ti));
+        i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        continue;
       }
       if (!curObj && (curLayer || isUnit && inContent && depth === 2)) {
         const targetArr = curLayer ? curLayer.objects : directObjs || (directObjs = []);
         const layerDp = curLayer ? curLayer.drawParam : void 0;
-        if (tag === "TextObject") {
-          tmpId = null;
-          tmpBound = null;
-          tmpCtm = null;
-          tmpFont = null;
-          tmpSize = null;
-          tmpRd = null;
-          tmpCd = null;
-          tmpHs = null;
-          tmpLw = null;
-          tmpWt = null;
-          tmpIt = null;
-          tmpStroke = null;
-          tmpFill = null;
-          tmpDp = null;
-          const resEnd2 = scanAttrs(str, ti, n, onTextAttr);
-          const selfClosing = resEnd2 < 0;
+        if (tagLen === 10 && tagC0 === 84 && str.startsWith("TextObject", tagStart)) {
           const obj = {
             type: "text",
-            id: tmpId,
-            boundary: parseBox(tmpBound),
-            ctm: parseMatrix(tmpCtm),
-            fontId: tmpFont,
-            size: parseNumAttr(tmpSize, null),
-            readDirection: parseNumAttr(tmpRd, 0),
-            charDirection: parseNumAttr(tmpCd, 0),
-            hScale: parseNumAttr(tmpHs, 1),
-            lineWidth: parseNumAttr(tmpLw, null),
-            weight: parseNumAttr(tmpWt, 400),
-            italic: parseBoolAttr(tmpIt, false),
-            stroke: parseBoolAttr(tmpStroke, false),
-            fill: parseBoolAttr(tmpFill, true),
-            fillColor: selfClosing ? { r: 0, g: 0, b: 0, a: 1 } : null,
+            id: null,
+            boundary: { x: 0, y: 0, w: 0, h: 0 },
+            ctm: null,
+            fontId: null,
+            size: null,
+            readDirection: 0,
+            charDirection: 0,
+            hScale: 1,
+            lineWidth: null,
+            weight: 400,
+            italic: false,
+            stroke: false,
+            fill: true,
+            fillColor: null,
             strokeColor: null,
             textCodes: [],
             glyphMap: null,
-            drawParam: tmpDp || layerDp,
+            drawParam: layerDp,
             clips: null
           };
+          const resEnd2 = scanTextObjAttrs(str, ti, n, obj);
+          const selfClosing = resEnd2 < 0;
+          if (selfClosing) obj.fillColor = { r: 0, g: 0, b: 0, a: 1 };
           targetArr.push(obj);
           if (!selfClosing) {
-            tagStack.push(rawTag);
+            tagStack.push(str.slice(lt + 1, ti));
             curObj = obj;
             objKind = 2;
             objDepth = depth + 1;
@@ -5019,39 +5554,30 @@
           i = selfClosing ? -resEnd2 : resEnd2;
           continue;
         }
-        if (tag === "PathObject") {
-          tmpId = null;
-          tmpBound = null;
-          tmpCtm = null;
-          tmpLw = null;
-          tmpDash = null;
-          tmpStroke = null;
-          tmpFill = null;
-          tmpRule = null;
-          tmpDp = null;
-          const resEnd2 = scanAttrs(str, ti, n, onPathAttr);
-          const selfClosing = resEnd2 < 0;
+        if (tagLen === 10 && tagC0 === 80 && str.startsWith("PathObject", tagStart)) {
           const obj = {
             type: "path",
-            id: tmpId,
-            boundary: parseBox(tmpBound),
-            ctm: parseMatrix(tmpCtm),
-            lineWidth: parseNumAttr(tmpLw, null),
-            dash: tmpDash || null,
-            stroke: parseBoolAttr(tmpStroke, true),
-            fill: parseBoolAttr(tmpFill, false),
+            id: null,
+            boundary: { x: 0, y: 0, w: 0, h: 0 },
+            ctm: null,
+            lineWidth: null,
+            dash: null,
+            stroke: true,
+            fill: false,
             fillColor: null,
             fillGradient: null,
             strokeColor: null,
             strokeGradient: null,
             abbreviatedData: "",
-            rule: tmpRule,
-            drawParam: tmpDp || layerDp,
+            rule: null,
+            drawParam: layerDp,
             clips: null
           };
+          const resEnd2 = scanPathObjAttrs(str, ti, n, obj);
+          const selfClosing = resEnd2 < 0;
           targetArr.push(obj);
           if (!selfClosing) {
-            tagStack.push(rawTag);
+            tagStack.push(str.slice(lt + 1, ti));
             curObj = obj;
             objKind = 1;
             objDepth = depth + 1;
@@ -5063,7 +5589,7 @@
           i = selfClosing ? -resEnd2 : resEnd2;
           continue;
         }
-        if (tag === "ImageObject") {
+        if (tagLen === 11 && tagC0 === 73 && str.startsWith("ImageObject", tagStart)) {
           tmpBound = null;
           tmpCtm = null;
           tmpResId = null;
@@ -5078,7 +5604,7 @@
           };
           targetArr.push(obj);
           if (!selfClosing) {
-            tagStack.push(rawTag);
+            tagStack.push(str.slice(lt + 1, ti));
             curObj = obj;
             objKind = 3;
             objDepth = depth + 1;
@@ -5087,7 +5613,7 @@
           i = selfClosing ? -resEnd2 : resEnd2;
           continue;
         }
-        if (tag === "CompositeObject") {
+        if (tagLen === 15 && tagC0 === 67 && str.startsWith("CompositeObject", tagStart)) {
           tmpResId = null;
           tmpCtm = null;
           tmpBound = null;
@@ -5104,7 +5630,7 @@
           };
           targetArr.push(obj);
           if (!selfClosing) {
-            tagStack.push(rawTag);
+            tagStack.push(str.slice(lt + 1, ti));
             curObj = obj;
             objKind = 4;
             objDepth = depth + 1;
@@ -5114,137 +5640,67 @@
           continue;
         }
       }
-      if (curObj && depth === objDepth) {
-        if (objKind === 2 && tag === "TextCode") {
-          tmpX = null;
-          tmpY = null;
-          tmpDx = null;
-          tmpDy = null;
-          const resEnd2 = scanAttrs(str, ti, n, onTcAttr);
-          const tc = {
-            x: parseNumAttr(tmpX, 0),
-            y: parseNumAttr(tmpY, 0),
-            deltaX: tmpDx,
-            deltaY: tmpDy,
-            text: "",
-            codeStart: curCodeOffset
-          };
-          curObj.textCodes.push(tc);
-          if (resEnd2 > 0) {
-            tagStack.push(rawTag);
-            curTextCode = tc;
-            collectingDepth = depth + 1;
-            collectingTarget = 3;
-            textBuf = "";
-          }
+      if (depth === 1) {
+        if (!isUnit && tagLen === 8 && tagC0 === 84 && str.startsWith("Template", tagStart)) {
+          tmpTplId = null;
+          tmpZOrder = null;
+          const resEnd2 = scanAttrs(str, ti, n, onTplAttr);
+          templates.push({
+            templateId: tmpTplId,
+            zOrder: tmpZOrder || "Background"
+          });
+          if (resEnd2 > 0) tagStack.push(str.slice(lt + 1, ti));
           i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-          continue;
-        }
-        if (objKind === 1 && tag === "AbbreviatedData" && !seenAbbr) {
-          seenAbbr = true;
+        } else {
           const resEnd2 = scanAttrs(str, ti, n, null);
           if (resEnd2 > 0) {
-            tagStack.push(rawTag);
-            collectingDepth = depth + 1;
-            collectingTarget = 2;
+            tagStack.push(str.slice(lt + 1, ti));
+            if (!isUnit && tagLen === 4 && tagC0 === 65 && !seenArea && str.startsWith("Area", tagStart)) {
+              seenArea = true;
+              inArea = true;
+            } else if (tagLen === 7 && tagC0 === 67 && (isUnit || !seenContent) && str.startsWith("Content", tagStart)) {
+              seenContent = true;
+              inContent = true;
+              if (isUnit) directObjs = null;
+            }
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+        }
+        continue;
+      }
+      if (depth === 2) {
+        if (inContent && tagLen === 5 && tagC0 === 76 && str.startsWith("Layer", tagStart)) {
+          tmpDp = null;
+          const resEnd2 = scanAttrs(str, ti, n, onLayerAttr);
+          const layer = { drawParam: tmpDp || void 0, objects: [] };
+          layers.push(layer);
+          if (resEnd2 > 0) {
+            tagStack.push(str.slice(lt + 1, ti));
+            curLayer = layer;
+          }
+          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
+          continue;
+        }
+        if (!isUnit && inArea && tagLen === 11 && tagC0 === 80 && !seenPhysBox && str.startsWith("PhysicalBox", tagStart)) {
+          seenPhysBox = true;
+          const resEnd2 = scanAttrs(str, ti, n, null);
+          if (resEnd2 < 0) {
+            pageBox = parseBox("");
+          } else {
+            tagStack.push(str.slice(lt + 1, ti));
+            collectingDepth = 3;
+            collectingTarget = 1;
             textBuf = "";
-          }
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-          continue;
-        }
-        if ((objKind === 1 || objKind === 2) && tag === "FillColor" && !seenFill) {
-          seenFill = true;
-          cVal = null;
-          cAlpha = null;
-          cCs = null;
-          cIdx = null;
-          const resEnd2 = scanAttrs(str, ti, n, onColorAttr);
-          if (resEnd2 < 0) {
-            curObj.fillColor = resolveColorValues(
-              cVal,
-              cAlpha,
-              cCs,
-              cIdx,
-              ctx.res,
-              ctx.defaultCs
-            );
-          } else {
-            const attrs = {};
-            if (cVal !== null) attrs.Value = cVal;
-            if (cAlpha !== null) attrs.Alpha = cAlpha;
-            if (cCs !== null) attrs.ColorSpace = cCs;
-            if (cIdx !== null) attrs.Index = cIdx;
-            miniRoot = { tag: rawTag, attrs, children: [], text: "" };
-            miniStack = [miniRoot];
-            miniKind = 1;
-            tagStack.push(rawTag);
-          }
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-          continue;
-        }
-        if ((objKind === 1 || objKind === 2) && tag === "StrokeColor" && !seenStroke) {
-          seenStroke = true;
-          cVal = null;
-          cAlpha = null;
-          cCs = null;
-          cIdx = null;
-          const resEnd2 = scanAttrs(str, ti, n, onColorAttr);
-          if (resEnd2 < 0) {
-            curObj.strokeColor = resolveColorValues(
-              cVal,
-              cAlpha,
-              cCs,
-              cIdx,
-              ctx.res,
-              ctx.defaultCs
-            );
-          } else {
-            const attrs = {};
-            if (cVal !== null) attrs.Value = cVal;
-            if (cAlpha !== null) attrs.Alpha = cAlpha;
-            if (cCs !== null) attrs.ColorSpace = cCs;
-            if (cIdx !== null) attrs.Index = cIdx;
-            miniRoot = { tag: rawTag, attrs, children: [], text: "" };
-            miniStack = [miniRoot];
-            miniKind = 2;
-            tagStack.push(rawTag);
-          }
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-          continue;
-        }
-        if (objKind === 2 && tag === "CGTransform") {
-          tmpX = null;
-          tmpY = null;
-          const resEnd2 = scanAttrs(str, ti, n, onCgAttr);
-          if (resEnd2 > 0) {
-            tagStack.push(rawTag);
-            curCgPos = +(tmpX != null ? tmpX : null);
-            curCgCount = +(tmpY != null ? tmpY : null);
-            inCg = true;
-            seenGlyphs = false;
-          }
-          i = resEnd2 < 0 ? -resEnd2 : resEnd2;
-          continue;
-        }
-        if (tag === "Clips" && !seenClips) {
-          seenClips = true;
-          curMiniAttrs = {};
-          const resEnd2 = scanAttrs(str, ti, n, onMiniAttr);
-          if (resEnd2 > 0) {
-            miniRoot = { tag: rawTag, attrs: curMiniAttrs, children: [], text: "" };
-            miniStack = [miniRoot];
-            miniKind = 3;
-            tagStack.push(rawTag);
           }
           i = resEnd2 < 0 ? -resEnd2 : resEnd2;
           continue;
         }
       }
-      if (curObj && depth === objDepth + 1 && inCg && tag === "Glyphs" && !seenGlyphs) {
+      if (curObj && depth === objDepth + 1 && inCg && tagLen === 6 && tagC0 === 71 && !seenGlyphs && str.startsWith("Glyphs", tagStart)) {
         seenGlyphs = true;
         const resEnd2 = scanAttrs(str, ti, n, null);
         if (resEnd2 > 0) {
-          tagStack.push(rawTag);
+          tagStack.push(str.slice(lt + 1, ti));
           collectingDepth = depth + 1;
           collectingTarget = 4;
           textBuf = "";
@@ -5253,7 +5709,7 @@
         continue;
       }
       const resEnd = scanAttrs(str, ti, n, null);
-      if (resEnd > 0) tagStack.push(rawTag);
+      if (resEnd > 0) tagStack.push(str.slice(lt + 1, ti));
       i = resEnd < 0 ? -resEnd : resEnd;
     }
     if (!rootFound) throw new Error("XML 解析错误: 无根元素");
@@ -5979,6 +6435,221 @@
     return map[oid] || oid;
   }
 
+  // ofd/core/signature.js
+  var _utf8Decoder3 = new TextDecoder("utf-8");
+  async function ensureSignatureDetails(sig) {
+    if (!sig || sig._detailsLoaded) return sig;
+    sig._detailsLoaded = true;
+    const sigRaw = sig._sigRaw;
+    const svBytes = sig._svBytes;
+    sig._sigRaw = null;
+    sig._svBytes = null;
+    if (sigRaw) {
+      try {
+        const d = await hashBytes(sigRaw, "SM3");
+        let hex = "";
+        for (let i = 0; i < d.length; i++)
+          hex += ("0" + d[i].toString(16)).slice(-2);
+        sig.signatureDigest = hex;
+      } catch (e) {
+        sig.signatureDigest = "";
+      }
+    }
+    let sealName = null;
+    let signerName = null;
+    let certs = null;
+    let svTree = null;
+    if (svBytes) {
+      sealName = extractSealName(svBytes);
+      try {
+        certs = collectCerts(svBytes);
+        signerName = extractSignerNameFromCerts(certs, sealName);
+      } catch (e) {
+        certs = [];
+      }
+      if (svBytes.length >= 10) {
+        try {
+          svTree = parseTlvTree(svBytes);
+        } catch (e) {
+          svTree = null;
+        }
+      }
+      sig.signatureValueHex = extractSignatureValue(svBytes);
+    }
+    if ((!sig.signTime || !sig.signatureMethod) && svTree) {
+      try {
+        const tsRe = /^\d{14}Z$/;
+        const signAlgRe = /^(1\.2\.156\.10197\.1\.501|1\.2\.840\.113549\.1\.1\.\d+|1\.2\.840\.10045\.4\.3)$/;
+        (function find2(node) {
+          if ((!sig.signTime || !sig.signatureMethod) && node.children) {
+            for (const c of node.children) find2(c);
+          }
+          if (!sig.signTime && (node.tag === 23 || node.tag === 24)) {
+            const s = decodeAscii(node);
+            if (tsRe.test(s)) sig.signTime = s;
+          }
+          if (!sig.signTime && node.tag === 4 && node.content && node.content.length >= 14 && node.content.length <= 20) {
+            const s = decodeAscii(node);
+            if (tsRe.test(s.trim())) sig.signTime = s.trim();
+          }
+          if (!sig.signatureMethod && node.tag === 6) {
+            const oid = oidDotStr(node.content);
+            if (signAlgRe.test(oid)) sig.signatureMethod = oid;
+          }
+        })(svTree);
+        if (!sig.signTime || !sig.signatureMethod) {
+          (function findInOctets(node) {
+            if ((!sig.signTime || !sig.signatureMethod) && node.children) {
+              for (const c of node.children) findInOctets(c);
+            }
+            if (node.tag === 4 && node.content && node.content.length > 10) {
+              try {
+                const inner = parseTlvTree(node.content);
+                if (inner) find(inner);
+              } catch (e) {
+                console.warn("[OFD] 签名 SignedValue 嵌套解析失败", e);
+              }
+            }
+          })(svTree);
+        }
+      } catch (e) {
+      }
+    }
+    sig.signer = signerName || sealName || sig.provider || "";
+    sig.sealAttrs = svTree ? extractSealAttrsFromTree(svTree) : null;
+    sig.certValidity = certs ? certs.map(extractCertValidity).filter(Boolean) : [];
+    return sig;
+  }
+  async function parseSignatures(signaturesPath, zip) {
+    const stamps = [];
+    const signatures = [];
+    const sigsXmlText = readEntryTextSync(zip, signaturesPath);
+    if (!sigsXmlText) return { stamps, signatures };
+    const sigsRoot = parseXml(sigsXmlText).documentElement;
+    for (const sig of children(sigsRoot, "Signature")) {
+      const sigBaseLoc = attr(sig, "BaseLoc");
+      if (!sigBaseLoc) continue;
+      const sigPath = resolvePath(signaturesPath, sigBaseLoc);
+      const sigRaw = readEntrySync(zip, sigPath);
+      if (!sigRaw) continue;
+      const sigXmlText = _utf8Decoder3.decode(sigRaw);
+      const sigRoot = parseXml(sigXmlText).documentElement;
+      const signedInfo = child(sigRoot, "SignedInfo");
+      let provider = "";
+      let providerVersion = "";
+      let signTime = "";
+      let checkMethod = "";
+      let signatureMethod = "";
+      const references = [];
+      if (signedInfo) {
+        const providerEl = child(signedInfo, "Provider");
+        if (providerEl) {
+          provider = attr(providerEl, "ProviderName") || text(child(providerEl, "ProviderName")) || attr(providerEl, "Company") || "";
+          providerVersion = attr(providerEl, "Version") || "";
+        }
+        signatureMethod = text(child(signedInfo, "SignatureMethod")) || "";
+        signTime = text(child(signedInfo, "SignatureDateTime")) || "";
+        const refsEl = child(signedInfo, "References");
+        if (refsEl) {
+          checkMethod = attr(refsEl, "CheckMethod") || "";
+          for (const ref of children(refsEl, "Reference")) {
+            references.push({
+              fileRef: attr(ref, "FileRef") || "",
+              checkValue: text(child(ref, "CheckValue")) || ""
+            });
+          }
+        }
+      }
+      let sealDataUrl = null;
+      let sealOfd = null;
+      const sealEl = signedInfo ? child(signedInfo, "Seal") : null;
+      if (sealEl) {
+        const sealBaseLoc = text(child(sealEl, "BaseLoc"));
+        if (sealBaseLoc) {
+          const sealPath = resolvePath(sigPath, sealBaseLoc);
+          const sealBytes = readEntrySync(zip, sealPath);
+          if (sealBytes) {
+            const pic = extractSealPicture(sealBytes);
+            if (pic) {
+              if (pic.type === "png") {
+                sealDataUrl = "data:image/png;base64," + bytesToBase64(pic.data);
+              } else if (pic.type === "jpeg") {
+                sealDataUrl = "data:image/jpeg;base64," + bytesToBase64(pic.data);
+              } else if (pic.type === "ofd") {
+                sealOfd = await parseSealOfd(pic.data);
+              }
+            }
+          }
+        }
+      }
+      let signedValuePath = "";
+      let svBytes = null;
+      const signedValue = child(sigRoot, "SignedValue");
+      if (signedValue) {
+        signedValuePath = text(signedValue);
+        if (signedValuePath)
+          svBytes = readEntrySync(zip, resolvePath(sigPath, signedValuePath));
+      }
+      if (!sealDataUrl && !sealOfd && svBytes) {
+        const pic = extractSealPicture(svBytes);
+        if (pic) {
+          if (pic.type === "png") {
+            sealDataUrl = "data:image/png;base64," + bytesToBase64(pic.data);
+          } else if (pic.type === "jpeg") {
+            sealDataUrl = "data:image/jpeg;base64," + bytesToBase64(pic.data);
+          } else if (pic.type === "ofd") {
+            sealOfd = await parseSealOfd(pic.data);
+          }
+        }
+      }
+      const pageRefs = [];
+      const positions = [];
+      if (signedInfo) {
+        for (const sa of children(signedInfo, "StampAnnot")) {
+          const pageRef = attr(sa, "PageRef");
+          const boundary = parseBox(attr(sa, "Boundary"));
+          const clip = attr(sa, "Clip") ? parseBox(attr(sa, "Clip")) : null;
+          stamps.push({
+            pageRef,
+            boundary,
+            clip,
+            sealDataUrl,
+            sealName: null,
+            sealOfd
+          });
+          if (pageRef && pageRefs.indexOf(pageRef) < 0) pageRefs.push(pageRef);
+          if (pageRef && boundary) positions.push({ pageRef, boundary });
+        }
+      }
+      signatures.push({
+        id: attr(sig, "ID") || "",
+        signer: provider || "",
+        signTime,
+        provider,
+        providerVersion,
+        checkMethod,
+        signatureMethod,
+        sealDataUrl,
+        sealOfd,
+        pages: pageRefs,
+        positions,
+        references,
+        signedValuePath,
+        signedValueSize: svBytes ? svBytes.length : 0,
+        signaturePath: "/" + sigPath,
+        signatureDigest: "",
+        signatureValueHex: "",
+        sealAttrs: null,
+        certValidity: [],
+        hasSignedValue: !!(svBytes && svBytes.length),
+        _detailsLoaded: false,
+        _sigRaw: sigRaw,
+        _svBytes: svBytes
+      });
+    }
+    return { stamps, signatures };
+  }
+
   // ofd/core/verify.js
   function checkPeriods(sig) {
     const out = { sealPeriod: "unknown", certPeriod: "unknown" };
@@ -6045,6 +6716,7 @@
     const sig = doc.signatures && doc.signatures[index];
     if (!sig)
       return { valid: false, status: "unknown", message: "未找到该签名" };
+    await ensureSignatureDetails(sig);
     if (!sig.references || sig.references.length === 0) {
       return {
         valid: false,
@@ -6324,206 +6996,6 @@
     const root = parseXml(xmlText).documentElement;
     const outlinesEl = child(root, "Outlines");
     return parseOutline(outlinesEl || root, pages);
-  }
-
-  // ofd/core/signature.js
-  async function parseSignatures(signaturesPath, zip) {
-    const stamps = [];
-    const signatures = [];
-    const sigsXmlText = readEntryTextSync(zip, signaturesPath);
-    if (!sigsXmlText) return { stamps, signatures };
-    const sigsRoot = parseXml(sigsXmlText).documentElement;
-    for (const sig of children(sigsRoot, "Signature")) {
-      const sigBaseLoc = attr(sig, "BaseLoc");
-      if (!sigBaseLoc) continue;
-      const sigPath = resolvePath(signaturesPath, sigBaseLoc);
-      const sigRaw = readEntrySync(zip, sigPath);
-      if (!sigRaw) continue;
-      const sigXmlText = new TextDecoder("utf-8").decode(sigRaw);
-      const sigRoot = parseXml(sigXmlText).documentElement;
-      const signedInfo = child(sigRoot, "SignedInfo");
-      let provider = "";
-      let providerVersion = "";
-      let signTime = "";
-      let checkMethod = "";
-      let signatureMethod = "";
-      const references = [];
-      if (signedInfo) {
-        const providerEl = child(signedInfo, "Provider");
-        if (providerEl) {
-          provider = attr(providerEl, "ProviderName") || text(child(providerEl, "ProviderName")) || attr(providerEl, "Company") || "";
-          providerVersion = attr(providerEl, "Version") || "";
-        }
-        signatureMethod = text(child(signedInfo, "SignatureMethod")) || "";
-        signTime = text(child(signedInfo, "SignatureDateTime")) || "";
-        const refsEl = child(signedInfo, "References");
-        if (refsEl) {
-          checkMethod = attr(refsEl, "CheckMethod") || "";
-          for (const ref of children(refsEl, "Reference")) {
-            references.push({
-              fileRef: attr(ref, "FileRef") || "",
-              checkValue: text(child(ref, "CheckValue")) || ""
-            });
-          }
-        }
-      }
-      let signatureDigest = "";
-      try {
-        const d = await hashBytes(sigRaw, "SM3");
-        let hex = "";
-        for (let i = 0; i < d.length; i++)
-          hex += ("0" + d[i].toString(16)).slice(-2);
-        signatureDigest = hex;
-      } catch (e) {
-        signatureDigest = "";
-      }
-      let sealDataUrl = null;
-      let sealOfd = null;
-      const sealEl = signedInfo ? child(signedInfo, "Seal") : null;
-      if (sealEl) {
-        const sealBaseLoc = text(child(sealEl, "BaseLoc"));
-        if (sealBaseLoc) {
-          const sealPath = resolvePath(sigPath, sealBaseLoc);
-          const sealBytes = readEntrySync(zip, sealPath);
-          if (sealBytes) {
-            const pic = extractSealPicture(sealBytes);
-            if (pic) {
-              if (pic.type === "png") {
-                sealDataUrl = "data:image/png;base64," + bytesToBase64(pic.data);
-              } else if (pic.type === "jpeg") {
-                sealDataUrl = "data:image/jpeg;base64," + bytesToBase64(pic.data);
-              } else if (pic.type === "ofd") {
-                sealOfd = await parseSealOfd(pic.data);
-              }
-            }
-          }
-        }
-      }
-      let signedValuePath = "";
-      let svBytes = null;
-      const signedValue = child(sigRoot, "SignedValue");
-      if (signedValue) {
-        signedValuePath = text(signedValue);
-        if (signedValuePath)
-          svBytes = readEntrySync(zip, resolvePath(sigPath, signedValuePath));
-      }
-      if (!sealDataUrl && !sealOfd && svBytes) {
-        const pic = extractSealPicture(svBytes);
-        if (pic) {
-          if (pic.type === "png") {
-            sealDataUrl = "data:image/png;base64," + bytesToBase64(pic.data);
-          } else if (pic.type === "jpeg") {
-            sealDataUrl = "data:image/jpeg;base64," + bytesToBase64(pic.data);
-          } else if (pic.type === "ofd") {
-            sealOfd = await parseSealOfd(pic.data);
-          }
-        }
-      }
-      let sealName = null;
-      let signerName = null;
-      let certs = null;
-      let svTree = null;
-      if (svBytes) {
-        sealName = extractSealName(svBytes);
-        try {
-          certs = collectCerts(svBytes);
-          signerName = extractSignerNameFromCerts(certs, sealName);
-        } catch (e) {
-          certs = [];
-        }
-        if (svBytes.length >= 10) {
-          try {
-            svTree = parseTlvTree(svBytes);
-          } catch (e) {
-            svTree = null;
-          }
-        }
-      }
-      const signatureValueHex = svBytes ? extractSignatureValue(svBytes) : "";
-      if ((!signTime || !signatureMethod) && svTree) {
-        try {
-          const tsRe = /^\d{14}Z$/;
-          const signAlgRe = /^(1\.2\.156\.10197\.1\.501|1\.2\.840\.113549\.1\.1\.\d+|1\.2\.840\.10045\.4\.3)$/;
-          (function find2(node) {
-            if ((!signTime || !signatureMethod) && node.children) {
-              for (const c of node.children) find2(c);
-            }
-            if (!signTime && (node.tag === 23 || node.tag === 24)) {
-              const s = decodeAscii(node);
-              if (tsRe.test(s)) signTime = s;
-            }
-            if (!signTime && node.tag === 4 && node.content && node.content.length >= 14 && node.content.length <= 20) {
-              const s = decodeAscii(node);
-              if (tsRe.test(s.trim())) signTime = s.trim();
-            }
-            if (!signatureMethod && node.tag === 6) {
-              const oid = oidDotStr(node.content);
-              if (signAlgRe.test(oid)) signatureMethod = oid;
-            }
-          })(svTree);
-          if (!signTime || !signatureMethod) {
-            (function findInOctets(node) {
-              if ((!signTime || !signatureMethod) && node.children) {
-                for (const c of node.children) findInOctets(c);
-              }
-              if (node.tag === 4 && node.content && node.content.length > 10) {
-                try {
-                  const inner = parseTlvTree(node.content);
-                  if (inner) find(inner);
-                } catch (e) {
-                  console.warn("[OFD] 签名 SignedValue 嵌套解析失败", e);
-                }
-              }
-            })(svTree);
-          }
-        } catch (e) {
-        }
-      }
-      const pageRefs = [];
-      const positions = [];
-      if (signedInfo) {
-        for (const sa of children(signedInfo, "StampAnnot")) {
-          const pageRef = attr(sa, "PageRef");
-          const boundary = parseBox(attr(sa, "Boundary"));
-          const clip = attr(sa, "Clip") ? parseBox(attr(sa, "Clip")) : null;
-          stamps.push({
-            pageRef,
-            boundary,
-            clip,
-            sealDataUrl,
-            sealName,
-            sealOfd
-          });
-          if (pageRef && pageRefs.indexOf(pageRef) < 0) pageRefs.push(pageRef);
-          if (pageRef && boundary) positions.push({ pageRef, boundary });
-        }
-      }
-      const sealAttrs = svTree ? extractSealAttrsFromTree(svTree) : null;
-      const certValidity = certs ? certs.map(extractCertValidity).filter(Boolean) : [];
-      signatures.push({
-        id: attr(sig, "ID") || "",
-        signer: signerName || sealName || provider || "",
-        signTime,
-        provider,
-        providerVersion,
-        checkMethod,
-        signatureMethod,
-        sealDataUrl,
-        sealOfd,
-        pages: pageRefs,
-        positions,
-        references,
-        signedValuePath,
-        signedValueSize: svBytes ? svBytes.length : 0,
-        signaturePath: "/" + sigPath,
-        signatureDigest,
-        signatureValueHex,
-        sealAttrs,
-        certValidity,
-        hasSignedValue: !!(svBytes && svBytes.length)
-      });
-    }
-    return { stamps, signatures };
   }
 
   // ofd/display/font.js
@@ -7604,16 +8076,61 @@
     }
     return false;
   }
+  function fillCoordsFromDelta(outArr, charLen, v0, deltaStr, hScale) {
+    let v = v0;
+    const scale = hScale !== 1;
+    if (!deltaStr) {
+      const s = (scale ? v / hScale : v).toFixed(4);
+      for (let i = 0; i < charLen; i++) outArr[i] = s;
+      return;
+    }
+    const n = deltaStr.length;
+    let p = 0;
+    let repLeft = 0;
+    let repVal = 0;
+    for (let i = 0; i < charLen; i++) {
+      outArr[i] = (scale ? v / hScale : v).toFixed(4);
+      if (i + 1 >= charLen) break;
+      if (repLeft > 0) {
+        v += repVal;
+        repLeft--;
+        continue;
+      }
+      while (p < n) {
+        while (p < n && deltaStr.charCodeAt(p) <= 32) p++;
+        if (p >= n) break;
+        const c = deltaStr.charCodeAt(p);
+        if ((c === 103 || c === 71) && (p + 1 >= n || deltaStr.charCodeAt(p + 1) <= 32)) {
+          p++;
+          while (p < n && deltaStr.charCodeAt(p) <= 32) p++;
+          let s = p;
+          while (p < n && deltaStr.charCodeAt(p) > 32) p++;
+          const cnt = parseInt(deltaStr.slice(s, p), 10);
+          while (p < n && deltaStr.charCodeAt(p) <= 32) p++;
+          s = p;
+          while (p < n && deltaStr.charCodeAt(p) > 32) p++;
+          const val = parseFloat(deltaStr.slice(s, p));
+          if (cnt > 0) {
+            v += val;
+            repLeft = cnt - 1;
+            repVal = val;
+            break;
+          }
+        } else {
+          const s = p;
+          while (p < n && deltaStr.charCodeAt(p) > 32) p++;
+          v += parseFloat(deltaStr.slice(s, p));
+          break;
+        }
+      }
+    }
+  }
   function buildTextCodeParts(tc, ox0, oy0, hScale, readDirection, charDirection, cmap, glyphMap) {
     const txt = tc.text;
     if (!txt) return "";
     const isBmp = !hasSurrogatePair(txt);
     const chars = isBmp ? null : Array.from(txt);
     const charLen = isBmp ? txt.length : chars.length;
-    const dxArr = tc.deltaX ? expandDelta(tc.deltaX) : null;
-    const dyArr = tc.deltaY ? expandDelta(tc.deltaY) : null;
-    const dxLen = dxArr ? dxArr.length : 0;
-    const dyLen = dyArr ? dyArr.length : 0;
     let draw = null;
     let anySkip = false;
     if (cmap) {
@@ -7633,6 +8150,35 @@
     }
     const vertical = readDirection === 90 || readDirection === 270;
     const rot = charDirection && charDirection % 360 ? charDirection : vertical ? readDirection : 0;
+    if (!vertical && !anySkip && !rot && readDirection !== 180) {
+      let xs;
+      if (charLen === 1) {
+        xs = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
+      } else if (!tc.deltaX) {
+        const xStr = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
+        xs = (xStr + " ").repeat(charLen - 1) + xStr;
+      } else {
+        const xsArr = new Array(charLen);
+        fillCoordsFromDelta(xsArr, charLen, ox0, tc.deltaX, hScale);
+        xs = xsArr.join(" ");
+      }
+      let ys;
+      if (!tc.deltaY) {
+        const yStr = oy0.toFixed(4);
+        ys = charLen === 1 ? yStr : (yStr + " ").repeat(charLen - 1) + yStr;
+      } else if (charLen === 1) {
+        ys = oy0.toFixed(4);
+      } else {
+        const ysArr = new Array(charLen);
+        fillCoordsFromDelta(ysArr, charLen, oy0, tc.deltaY, 1);
+        ys = ysArr.join(" ");
+      }
+      return `<tspan x="${xs}" y="${ys}">${escapeXml(txt)}</tspan>`;
+    }
+    const dxArr = tc.deltaX ? expandDelta(tc.deltaX) : null;
+    const dyArr = tc.deltaY ? expandDelta(tc.deltaY) : null;
+    const dxLen = dxArr ? dxArr.length : 0;
+    const dyLen = dyArr ? dyArr.length : 0;
     const invHScale = hScale !== 1 ? 1 / hScale : 1;
     if (vertical) {
       let ox2 = ox0, oy2 = oy0;
@@ -7662,18 +8208,9 @@
     }
     if (!anySkip && !rot) {
       const xsArr = new Array(charLen);
-      let ox2 = ox0;
-      if (hScale === 1 && !rtlPos) {
-        for (let i = 0; i < charLen; i++) {
-          xsArr[i] = ox2.toFixed(4);
-          if (i < dxLen) ox2 += dxArr[i];
-        }
-      } else {
-        for (let i = 0; i < charLen; i++) {
-          const x = rtlPos ? rtlPos[i] : ox2;
-          xsArr[i] = (hScale !== 1 ? x / hScale : x).toFixed(4);
-          if (i < dxLen) ox2 += dxArr[i];
-        }
+      for (let i = 0; i < charLen; i++) {
+        const x = rtlPos[i];
+        xsArr[i] = (hScale !== 1 ? x / hScale : x).toFixed(4);
       }
       let ys;
       if (!dyLen) {
@@ -8165,6 +8702,7 @@
     }
     return Promise.all(
       sigs.map(async (s, i) => {
+        await ensureSignatureDetails(s);
         const pageNums = [];
         for (const ref of s.pages) {
           const idx = pageIndex.get(ref);

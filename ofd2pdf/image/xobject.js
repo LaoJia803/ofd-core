@@ -30,15 +30,22 @@ async function decodeToXObject(bytes, mime, decode) {
 }
 // RGBA 像素 → 颜色数据 + 可选 SMask 数据（全不透明时不生成 SMask）；单遍扫描同时产出两份数据
 async function rgbaToXObject(p, zlib) {
-  const w = p.w, h = p.h, rgba = p.rgba;
+  const w = p.w, h = p.h;
+  if (p.rgb) {
+    // 无透明通道的 8 位 RGB 快速通道：直接压缩，跳过 RGBA 拆分
+    const data = await deflate(p.rgb, zlib);
+    return { w, h, data, filter: 'FlateDecode', smask: null };
+  }
+  const rgba = p.rgba;
   const n = w * h;
   const color = new Uint8Array(n * 3);
   const alpha = new Uint8Array(n);
   let o = 0, a = 0, hasAlpha = false;
   for (let i = 0; i < rgba.length; i += 4) {
     color[o] = rgba[i]; color[o + 1] = rgba[i + 1]; color[o + 2] = rgba[i + 2]; o += 3;
-    alpha[a++] = rgba[i + 3];
-    if (rgba[i + 3] < 255) hasAlpha = true;
+    const al = rgba[i + 3];
+    alpha[a++] = al;
+    if (al < 255) hasAlpha = true;
   }
   const data = await deflate(color, zlib);
   let smask = null;
@@ -52,10 +59,22 @@ export async function addImage(dataUrl, ctx) {
     ctx.images.add(im.name);
     return im.name;
   }
-  const m = /^data:([^;,]+)(;[^,]*)?,(.*)$/.exec(dataUrl);
-  const mime = m ? m[1] : '';
-  const isB64 = !!(m && m[2] && /;base64/i.test(m[2]));
-  const body = m ? m[3] : '';
+  // 用 indexOf 切分 header/body，避免正则 (.*) 扫描数百 KB 的 base64 串
+  let mime = '', isB64 = false, body = '';
+  if (dataUrl.startsWith('data:')) {
+    const comma = dataUrl.indexOf(',');
+    if (comma > 5) {
+      const header = dataUrl.slice(5, comma);
+      const semi = header.indexOf(';');
+      if (semi < 0) {
+        mime = header;
+      } else {
+        mime = header.slice(0, semi);
+        isB64 = /;base64/i.test(header.slice(semi));
+      }
+      body = dataUrl.slice(comma + 1);
+    }
+  }
   let bytes;
   try {
     bytes = isB64 ? base64ToBytes(body) : new TextEncoder().encode(decodeURIComponent(body));

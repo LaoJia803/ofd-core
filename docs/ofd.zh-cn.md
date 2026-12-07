@@ -71,7 +71,7 @@ SM2 验签使用 `sm-crypto` npm 包，构建时打进产物（仅 devDependency
 
 ### 懒解析 + 缓存
 
-`load()` 阶段只解析文档元信息（OFD.xml / Document.xml）、基础资源、签名/印章与注解，收集页面路径列表但**不解析页面内容**（资源文件中的 `CompositeGraphicUnit` 块同样只建索引、按需懒解析）。每页的 XML 在首次 `renderPageToString` 时才通过 `ensurePageParsed` 以单遍直出方式解析（不构造中间 XML AST），解析结果缓存到页面对象的 `_parsed` 字段（模板同理缓存在 `templates[i]._parsed`）。这样：
+`load()` 阶段只解析文档元信息（OFD.xml / Document.xml）、基础资源、印章可视内容与注解，收集页面路径列表但**不解析页面内容**（资源文件中的 `CompositeGraphicUnit` 块同样只建索引、按需懒解析；签名的 SM3 摘要、证书有效期与 ASN.1 印章属性等非渲染信息延后到 `getSignatures()` / `verifySignature()` 时懒提取）。每页的 XML 在首次 `renderPageToString` 时才通过 `ensurePageParsed` 以单遍直出方式解析（不构造中间 XML AST），解析结果缓存到页面对象的 `_parsed` 字段（模板同理缓存在 `templates[i]._parsed`）。这样：
 
 - 大文件（千页级）加载阶段不会卡在逐页解析上
 - 只渲染需要的页面，未渲染的页面不占内存

@@ -13,18 +13,23 @@ const CRC_TABLE = (() => {
   }
   return t;
 })();
-export function crc32(buf) {
-  let c = ~0;
+export function crc32(buf, initial) {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf, initial) >>> 0;
+  let c = initial !== undefined ? ~initial : ~0;
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return ~c >>> 0;
 }
 
 // ---------------------------------------------------------------------------
-// 最小 ZIP 写入器（deflate）
+// 最小 ZIP 写入器（deflate / store）
 // ---------------------------------------------------------------------------
 // 字符串 -> UTF-8 字节
 function toBytes(s) {
   return Buffer.from(s, 'utf8');
+}
+// 已压缩的图片格式再走 deflate 收益几乎为零且耗 CPU，改用 Stored（method 0）直存
+function isPrecompressed(name) {
+  return /\.(?:png|jpe?g|webp|gif)$/i.test(name);
 }
 
 export class ZipWriter {
@@ -35,7 +40,7 @@ export class ZipWriter {
     if (typeof data === 'string') data = toBytes(data);
     else if (typeof Buffer !== 'undefined' && !(data instanceof Buffer) && !(data instanceof Uint8Array))
       data = Buffer.from(data);
-    this.entries.push({ name: toBytes(name), data });
+    this.entries.push({ rawName: name, name: toBytes(name), data });
   }
   // 组装 ZIP 字节流。
   build() {
@@ -43,14 +48,17 @@ export class ZipWriter {
     const central = [];
     let offset = 0;
     for (const e of this.entries) {
-      const comp = zlib.deflateRawSync(e.data, { level: 9 });
+      const store = isPrecompressed(e.rawName);
+      const method = store ? 0 : 8;
+      // 非预压缩内容用默认级别 6（相对 level 9 提速数倍、体积几乎无差异）
+      const comp = store ? e.data : zlib.deflateRawSync(e.data, { level: 6 });
       const crc = crc32(e.data);
       const nameLen = e.name.length;
       const local = Buffer.alloc(30);
       local.writeUInt32LE(0x04034b50, 0);
       local.writeUInt16LE(20, 4); // version needed
       local.writeUInt16LE(0x0800, 6); // flags: UTF-8 names
-      local.writeUInt16LE(8, 8); // method: deflate
+      local.writeUInt16LE(method, 8); // method: 0=store, 8=deflate
       local.writeUInt16LE(0, 10); // time
       local.writeUInt16LE(0, 12); // date
       local.writeUInt32LE(crc, 14);
@@ -65,7 +73,7 @@ export class ZipWriter {
       cd.writeUInt16LE(20, 4);
       cd.writeUInt16LE(20, 6);
       cd.writeUInt16LE(0x0800, 8);
-      cd.writeUInt16LE(8, 10);
+      cd.writeUInt16LE(method, 10);
       cd.writeUInt16LE(0, 12);
       cd.writeUInt16LE(0, 14);
       cd.writeUInt32LE(crc, 16);

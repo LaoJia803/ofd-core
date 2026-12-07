@@ -48,8 +48,15 @@ function bitRev16(v, bits) {
   return ((BIT_REV8[v & 255] << 8) | BIT_REV8[(v >>> 8) & 255]) >>> (16 - bits);
 }
 
+// 复用建表草稿缓冲，避免每个压缩块重复分配 TypedArray
+const _huffCounts = new Int32Array(16);
+const _huffOffsets = new Int32Array(16);
+const _huffRootSubBits = new Uint8Array(ROOT_SIZE);
+const _huffSymCodes = new Uint16Array(288);
+
 function buildHuffTable(lengths, numSyms, tableBuf) {
-  const counts = new Int32Array(16);
+  const counts = _huffCounts;
+  counts.fill(0);
   let maxLen = 0;
   for (let i = 0; i < numSyms; i++) {
     const l = lengths[i];
@@ -60,16 +67,18 @@ function buildHuffTable(lengths, numSyms, tableBuf) {
   }
   if (maxLen === 0) return null;
 
-  const offsets = new Int32Array(16);
+  const offsets = _huffOffsets;
   let code = 0;
   for (let bits = 1; bits <= 15; bits++) {
     code = (code + counts[bits - 1]) << 1;
     offsets[bits] = code;
   }
 
-  // 计算每个根表槽位需要的最大子表深度（针对 > 9 位的编码）
-  const rootSubBits = new Uint8Array(ROOT_SIZE);
-  const symCodes = new Uint16Array(numSyms);
+  // 计算每个根表槽位需要的最大子表深度（针对 > ROOT_BITS 位的编码）
+  const rootSubBits = _huffRootSubBits;
+  const hasSub = maxLen > ROOT_BITS;
+  if (hasSub) rootSubBits.fill(0);
+  const symCodes = _huffSymCodes;
   for (let sym = 0; sym < numSyms; sym++) {
     const len = lengths[sym];
     if (!len) continue;
@@ -85,8 +94,10 @@ function buildHuffTable(lengths, numSyms, tableBuf) {
 
   // 计算所需表总长度，复用或按需扩容 tableBuf
   let totalSize = ROOT_SIZE;
-  for (let i = 0; i < ROOT_SIZE; i++) {
-    if (rootSubBits[i]) totalSize += 1 << rootSubBits[i];
+  if (hasSub) {
+    for (let i = 0; i < ROOT_SIZE; i++) {
+      if (rootSubBits[i]) totalSize += 1 << rootSubBits[i];
+    }
   }
   const table =
     tableBuf && tableBuf.length >= totalSize
@@ -95,12 +106,14 @@ function buildHuffTable(lengths, numSyms, tableBuf) {
   table.fill(0, 0, totalSize);
 
   // 为需要子表的根槽位分配子表偏移
-  let nextSub = ROOT_SIZE;
-  for (let i = 0; i < ROOT_SIZE; i++) {
-    const sb = rootSubBits[i];
-    if (sb) {
-      table[i] = -((nextSub << 4) | sb);
-      nextSub += 1 << sb;
+  if (hasSub) {
+    let nextSub = ROOT_SIZE;
+    for (let i = 0; i < ROOT_SIZE; i++) {
+      const sb = rootSubBits[i];
+      if (sb) {
+        table[i] = -((nextSub << 4) | sb);
+        nextSub += 1 << sb;
+      }
     }
   }
 
@@ -336,7 +349,130 @@ function inflateRaw(src, expectedSize) {
       );
     }
 
-    // 主解码循环
+    // 主解码循环：先走安全区快路径（单轮最多读 8 字节、最多写 258 字节，免逐字节越界检查）
+    const safeSrcEnd = srcLen - 8;
+    let outSafeEnd = out.length - 258;
+    let blockDone = false;
+    while (pos <= safeSrcEnd && outPos <= outSafeEnd) {
+      if (bitCnt < 15) {
+        bitBuf |= (src[pos] | (src[pos + 1] << 8)) << bitCnt;
+        pos += 2;
+        bitCnt += 16;
+      }
+      const e = litTable[bitBuf & ROOT_MASK];
+      let sym;
+      if (e > 0) {
+        const l = e >>> 16;
+        bitBuf >>>= l;
+        bitCnt -= l;
+        sym = e & 0xffff;
+      } else if (e < 0) {
+        const subOff = -e >>> 4;
+        const subMask = (1 << (-e & 15)) - 1;
+        const e2 = litTable[subOff + ((bitBuf >>> ROOT_BITS) & subMask)];
+        const l2 = e2 >>> 16;
+        if (l2 === 0) throw new Error("DEFLATE 数据损坏");
+        const tl = ROOT_BITS + l2;
+        bitBuf >>>= tl;
+        bitCnt -= tl;
+        sym = e2 & 0xffff;
+      } else {
+        throw new Error("DEFLATE 数据损坏");
+      }
+
+      if (sym < 256) {
+        out[outPos++] = sym;
+        continue;
+      }
+      if (sym === 256) {
+        blockDone = true;
+        break;
+      }
+
+      const li = sym - 257;
+      if (li >= 29) throw new Error("无效的 DEFLATE 长度码");
+      let len = LEN_BASE[li];
+      const lex = LEN_EXTRA[li];
+      if (lex) {
+        if (bitCnt < lex) {
+          bitBuf |= (src[pos] | (src[pos + 1] << 8)) << bitCnt;
+          pos += 2;
+          bitCnt += 16;
+        }
+        len += bitBuf & ((1 << lex) - 1);
+        bitBuf >>>= lex;
+        bitCnt -= lex;
+      }
+
+      if (!distTable) throw new Error("DEFLATE 缺少距离霍夫曼表");
+      if (bitCnt < 15) {
+        bitBuf |= (src[pos] | (src[pos + 1] << 8)) << bitCnt;
+        pos += 2;
+        bitCnt += 16;
+      }
+      const de = distTable[bitBuf & ROOT_MASK];
+      let dsym;
+      if (de > 0) {
+        const dl = de >>> 16;
+        bitBuf >>>= dl;
+        bitCnt -= dl;
+        dsym = de & 0xffff;
+      } else if (de < 0) {
+        const subOff = -de >>> 4;
+        const subMask = (1 << (-de & 15)) - 1;
+        const de2 = distTable[subOff + ((bitBuf >>> ROOT_BITS) & subMask)];
+        const dl2 = de2 >>> 16;
+        if (dl2 === 0) throw new Error("DEFLATE 距离解码失败");
+        const dtl = ROOT_BITS + dl2;
+        bitBuf >>>= dtl;
+        bitCnt -= dtl;
+        dsym = de2 & 0xffff;
+      } else {
+        throw new Error("DEFLATE 距离解码失败");
+      }
+
+      if (dsym >= 30) throw new Error("无效的 DEFLATE 距离码");
+      let dist = DIST_BASE[dsym];
+      const dex = DIST_EXTRA[dsym];
+      if (dex) {
+        if (bitCnt < dex) {
+          bitBuf |= (src[pos] | (src[pos + 1] << 8)) << bitCnt;
+          pos += 2;
+          bitCnt += 16;
+        }
+        dist += bitBuf & ((1 << dex) - 1);
+        bitBuf >>>= dex;
+        bitCnt -= dex;
+      }
+
+      if (dist > outPos) throw new Error("DEFLATE 回溯距离越界");
+      if (dist === 1) {
+        const b = out[outPos - 1];
+        if (len <= 16) {
+          for (let k = 0; k < len; k++) out[outPos + k] = b;
+        } else {
+          out.fill(b, outPos, outPos + len);
+        }
+        outPos += len;
+      } else if (len <= dist) {
+        if (len <= 64) {
+          const srcP = outPos - dist;
+          for (let k = 0; k < len; k++) out[outPos + k] = out[srcP + k];
+        } else {
+          out.copyWithin(outPos, outPos - dist, outPos - dist + len);
+        }
+        outPos += len;
+      } else {
+        const end = outPos + len;
+        while (outPos < end) {
+          out[outPos] = out[outPos - dist];
+          outPos++;
+        }
+      }
+    }
+
+    // 尾部/扩容安全路径
+    if (!blockDone)
     for (;;) {
       if (bitCnt < 15) {
         if (pos + 2 <= srcLen) {

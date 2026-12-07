@@ -2,6 +2,7 @@ import { sm2 } from "sm-crypto";
 import { asn1TimeToMs, extractCertPublicKey, parseSesSignBlocks } from "./asn1.js";
 import { hashBytes } from "./md.js";
 import { oidDotStr } from "./seal.js";
+import { ensureSignatureDetails } from "./signature.js";
 import { base64ToBytes, digestMatches, readEntrySync } from "./zip.js";
 import { resolvePath } from "../shared/path.js";
 
@@ -92,6 +93,7 @@ export async function verifySignature(ofd, index) {
   const sig = doc.signatures && doc.signatures[index];
   if (!sig)
     return { valid: false, status: "unknown", message: "未找到该签名" };
+  await ensureSignatureDetails(sig);
 
   if (!sig.references || sig.references.length === 0) {
     return {

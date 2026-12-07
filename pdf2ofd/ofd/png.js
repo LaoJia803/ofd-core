@@ -16,13 +16,14 @@ export function encodePng(width, height, rgba) {
   }
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   function chunk(type, data) {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const t = Buffer.from(type, 'ascii');
-    const crcBuf = Buffer.concat([t, data]);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(crcBuf), 0);
-    return Buffer.concat([len, t, data, crc]);
+    // 单次分配分块缓冲并链式计算 CRC32，避免为校验再 concat 一份 data
+    const out = Buffer.allocUnsafe(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 4, 'ascii');
+    if (data.length) out.set(data, 8);
+    const c = crc32(data, crc32(out.subarray(4, 8)));
+    out.writeUInt32BE(c, 8 + data.length);
+    return out;
   }
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
@@ -32,7 +33,8 @@ export function encodePng(width, height, rgba) {
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
-  const idat = zlib.deflateSync(raw, { level: 9 });
+  // level 4 兼顾压缩比与编码速度（相对 level 9 大幅减少 PNG 编码耗时）
+  const idat = zlib.deflateSync(raw, { level: 4 });
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]);
 }
 

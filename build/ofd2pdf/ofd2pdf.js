@@ -27,12 +27,34 @@
   }
   function numList(str) {
     if (!str) return [];
-    return String(str).trim().split(/[\s,]+/).filter(Boolean).map(parseFloat);
+    const s = typeof str === "string" ? str : String(str);
+    const len = s.length;
+    const out = [];
+    let i = 0;
+    while (i < len) {
+      while (i < len) {
+        const c = s.charCodeAt(i);
+        if (c === 32 || c === 44 || c === 9 || c === 10 || c === 13) i++;
+        else break;
+      }
+      if (i >= len) break;
+      const start = i;
+      while (i < len) {
+        const c = s.charCodeAt(i);
+        if (c === 32 || c === 44 || c === 9 || c === 10 || c === 13) break;
+        i++;
+      }
+      out.push(parseFloat(s.slice(start, i)));
+    }
+    return out;
   }
   function unescapeXml(s) {
+    if (!s) return "";
+    const str = typeof s === "string" ? s : String(s);
+    if (str.indexOf("&") < 0) return str;
     const fn = getCore() && getCore()._internals && getCore()._internals.decodeEntities;
-    if (fn) return fn(s);
-    return String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+    if (fn) return fn(str);
+    return str.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
   }
   function base64ToBytes(b64) {
     const fn = getCore() && getCore()._internals && getCore()._internals.base64ToBytes;
@@ -440,6 +462,11 @@
 
   // ofd2pdf/image/deflate.js
   async function deflate(bytes, zlib) {
+    if (zlib) {
+      const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const out = zlib.deflateSync(view);
+      return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    }
     if (typeof CompressionStream !== "undefined") {
       const cs = new CompressionStream("deflate");
       const writer = cs.writable.getWriter();
@@ -468,7 +495,6 @@
       }
       return out;
     }
-    if (zlib) return new Uint8Array(zlib.deflateSync(Buffer.from(bytes)));
     throw new Error("当前环境不支持 deflate 压缩");
   }
 
@@ -700,47 +726,68 @@
     if (bitDepth !== 8 && bitDepth !== 16) throw new Error("PNG 位深 " + bitDepth + " 不支持");
     if ([0, 2, 3, 4, 6].indexOf(colorType) < 0) throw new Error("PNG 颜色类型 " + colorType + " 不支持");
     checkImageSize(w, h);
-    let all = new Uint8Array(idat.reduce((s, d) => s + d.length, 0));
-    let off = 0;
-    for (const d of idat) {
-      all.set(d, off);
-      off += d.length;
+    let rawIdat;
+    if (idat.length === 1) {
+      rawIdat = idat[0];
+    } else {
+      let totalLen = 0;
+      for (let i = 0; i < idat.length; i++) totalLen += idat[i].length;
+      rawIdat = new Uint8Array(totalLen);
+      let off = 0;
+      for (let i = 0; i < idat.length; i++) {
+        rawIdat.set(idat[i], off);
+        off += idat[i].length;
+      }
     }
-    all = new Uint8Array(zlib.inflateSync(Buffer.from(all)));
+    const inflated = zlib.inflateSync(Buffer.from(rawIdat.buffer, rawIdat.byteOffset, rawIdat.byteLength));
+    const all = new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
     const ch = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
     const depthBytes = bitDepth === 16 ? 2 : 1;
     const bpp = ch * depthBytes;
     const rowBytes = w * ch * depthBytes;
-    const recon = new Uint8Array(h * rowBytes);
-    const readScanlines = (src, pw, ph, passRowBytes) => {
+    const readScanlines = (src, ph, passRowBytes) => {
       const buf = new Uint8Array(ph * passRowBytes);
       let prev = new Uint8Array(passRowBytes);
       for (let y = 0; y < ph; y++) {
         const f = all[src++];
-        const row = buf.subarray(y * passRowBytes, (y + 1) * passRowBytes);
-        for (let x = 0; x < passRowBytes; x++) {
-          const left = x >= bpp ? row[x - bpp] : 0;
-          const up = prev[x];
-          const ul = x >= bpp ? prev[x - bpp] : 0;
-          let v = all[src++];
-          if (f === 1) v += left;
-          else if (f === 2) v += up;
-          else if (f === 3) v += left + up >> 1;
-          else if (f === 4) {
+        const rowOff = y * passRowBytes;
+        const row = buf.subarray(rowOff, rowOff + passRowBytes);
+        if (f === 0) {
+          row.set(all.subarray(src, src + passRowBytes));
+          src += passRowBytes;
+        } else if (f === 1) {
+          for (let x = 0; x < bpp; x++) row[x] = all[src++];
+          for (let x = bpp; x < passRowBytes; x++) row[x] = all[src++] + row[x - bpp] & 255;
+        } else if (f === 2) {
+          for (let x = 0; x < passRowBytes; x++) row[x] = all[src++] + prev[x] & 255;
+        } else if (f === 3) {
+          for (let x = 0; x < bpp; x++) row[x] = all[src++] + (prev[x] >> 1) & 255;
+          for (let x = bpp; x < passRowBytes; x++) row[x] = all[src++] + (row[x - bpp] + prev[x] >> 1) & 255;
+        } else if (f === 4) {
+          for (let x = 0; x < bpp; x++) row[x] = all[src++] + prev[x] & 255;
+          for (let x = bpp; x < passRowBytes; x++) {
+            const left = row[x - bpp];
+            const up = prev[x];
+            const ul = prev[x - bpp];
             const p = left + up - ul;
-            const pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - ul);
-            v += pa <= pb && pa <= pc ? left : pb <= pc ? up : ul;
+            const pa = p >= left ? p - left : left - p;
+            const pb = p >= up ? p - up : up - p;
+            const pc = p >= ul ? p - ul : ul - p;
+            const pr = pa <= pb && pa <= pc ? left : pb <= pc ? up : ul;
+            row[x] = all[src++] + pr & 255;
           }
-          row[x] = v & 255;
+        } else {
+          for (let x = 0; x < passRowBytes; x++) row[x] = all[src++];
         }
         prev = row;
       }
       return { buf, next: src };
     };
+    let recon;
     if (interlace === 0) {
-      const r = readScanlines(0, w, h, rowBytes);
-      recon.set(r.buf);
+      recon = readScanlines(0, h, rowBytes).buf;
     } else {
+      recon = new Uint8Array(h * rowBytes);
       const PASSES = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
       let src = 0;
       for (const ps of PASSES) {
@@ -748,7 +795,7 @@
         const pw = Math.ceil((w - x0) / dx), ph = Math.ceil((h - y0) / dy);
         if (pw <= 0 || ph <= 0) continue;
         const passRowBytes = pw * bpp;
-        const r = readScanlines(src, pw, ph, passRowBytes);
+        const r = readScanlines(src, ph, passRowBytes);
         src = r.next;
         for (let py = 0; py < ph; py++) {
           const rowOff = (y0 + py * dy) * rowBytes;
@@ -760,6 +807,9 @@
           }
         }
       }
+    }
+    if (colorType === 2 && bitDepth === 8 && !trns) {
+      return { rgb: recon, w, h, hasAlpha: false };
     }
     const rgba = new Uint8Array(w * h * 4);
     let hasAlpha = false;
@@ -821,7 +871,12 @@
     return rgbaToXObject(decode(bytes, zlib), zlib);
   }
   async function rgbaToXObject(p, zlib) {
-    const w = p.w, h = p.h, rgba = p.rgba;
+    const w = p.w, h = p.h;
+    if (p.rgb) {
+      const data2 = await deflate(p.rgb, zlib);
+      return { w, h, data: data2, filter: "FlateDecode", smask: null };
+    }
+    const rgba = p.rgba;
     const n = w * h;
     const color = new Uint8Array(n * 3);
     const alpha = new Uint8Array(n);
@@ -831,8 +886,9 @@
       color[o + 1] = rgba[i + 1];
       color[o + 2] = rgba[i + 2];
       o += 3;
-      alpha[a++] = rgba[i + 3];
-      if (rgba[i + 3] < 255) hasAlpha = true;
+      const al = rgba[i + 3];
+      alpha[a++] = al;
+      if (al < 255) hasAlpha = true;
     }
     const data = await deflate(color, zlib);
     let smask = null;
@@ -845,10 +901,21 @@
       ctx.images.add(im2.name);
       return im2.name;
     }
-    const m = /^data:([^;,]+)(;[^,]*)?,(.*)$/.exec(dataUrl);
-    const mime = m ? m[1] : "";
-    const isB64 = !!(m && m[2] && /;base64/i.test(m[2]));
-    const body = m ? m[3] : "";
+    let mime = "", isB64 = false, body = "";
+    if (dataUrl.startsWith("data:")) {
+      const comma = dataUrl.indexOf(",");
+      if (comma > 5) {
+        const header = dataUrl.slice(5, comma);
+        const semi = header.indexOf(";");
+        if (semi < 0) {
+          mime = header;
+        } else {
+          mime = header.slice(0, semi);
+          isB64 = /;base64/i.test(header.slice(semi));
+        }
+        body = dataUrl.slice(comma + 1);
+      }
+    }
     let bytes;
     try {
       bytes = isB64 ? base64ToBytes(body) : new TextEncoder().encode(decodeURIComponent(body));
@@ -888,70 +955,100 @@
     let pos = 0;
     const len = str.length;
     function skipWs() {
-      while (pos < len && /\s/.test(str[pos])) pos++;
+      while (pos < len) {
+        const c = str.charCodeAt(pos);
+        if (c === 32 || c === 9 || c === 10 || c === 13) pos++;
+        else break;
+      }
     }
     function parseEl() {
-      if (str.substr(pos, 4) === "<!--") {
+      if (str.charCodeAt(pos + 1) === 33 && str.charCodeAt(pos + 2) === 45 && str.charCodeAt(pos + 3) === 45) {
         const end = str.indexOf("-->", pos + 4);
         pos = end < 0 ? len : end + 3;
         return null;
       }
       pos++;
       skipWs();
-      let tag = "";
-      while (pos < len && !/[\s/>]/.test(str[pos])) tag += str[pos++];
-      const el = { tag: tag.toLowerCase(), attrs: {}, children: [], text: "", rawText: "" };
+      const tagStart = pos;
+      while (pos < len) {
+        const c = str.charCodeAt(pos);
+        if (c === 32 || c === 9 || c === 10 || c === 13 || c === 47 || c === 62) break;
+        pos++;
+      }
+      const el = { tag: str.slice(tagStart, pos).toLowerCase(), attrs: {}, children: [], text: "", rawText: "" };
       skipWs();
       for (; ; ) {
         if (pos >= len) break;
-        const ch = str[pos];
-        if (ch === "/") {
+        const ch = str.charCodeAt(pos);
+        if (ch === 47) {
           pos++;
           skipWs();
-          if (str[pos] === ">") {
+          if (pos < len && str.charCodeAt(pos) === 62) {
             pos++;
             return el;
           }
+          continue;
         }
-        if (ch === ">") {
+        if (ch === 62) {
           pos++;
           break;
         }
-        let name = "";
-        while (pos < len && !/[\s=/>]/.test(str[pos])) name += str[pos++];
+        const nameStart = pos;
+        while (pos < len) {
+          const c = str.charCodeAt(pos);
+          if (c === 32 || c === 9 || c === 10 || c === 13 || c === 61 || c === 47 || c === 62) break;
+          pos++;
+        }
+        const name = str.slice(nameStart, pos);
         skipWs();
         let value = "";
-        if (str[pos] === "=") {
+        if (pos < len && str.charCodeAt(pos) === 61) {
           pos++;
           skipWs();
-          if (str[pos] === '"' || str[pos] === "'") {
-            const q = str[pos++];
-            while (pos < len && str[pos] !== q) value += str[pos++];
+          const q = pos < len ? str.charCodeAt(pos) : 0;
+          if (q === 34 || q === 39) {
             pos++;
+            const qIdx = str.indexOf(q === 34 ? '"' : "'", pos);
+            if (qIdx < 0) {
+              value = str.slice(pos);
+              pos = len;
+            } else {
+              value = str.slice(pos, qIdx);
+              pos = qIdx + 1;
+            }
           } else {
-            while (pos < len && !/[\s/>]/.test(str[pos])) value += str[pos++];
+            const valStart = pos;
+            while (pos < len) {
+              const c = str.charCodeAt(pos);
+              if (c === 32 || c === 9 || c === 10 || c === 13 || c === 47 || c === 62) break;
+              pos++;
+            }
+            value = str.slice(valStart, pos);
           }
         }
-        if (name) el.attrs[name] = unescapeXml(value);
+        if (name) el.attrs[name] = value.indexOf("&") >= 0 ? unescapeXml(value) : value;
         skipWs();
       }
       let text = "";
       for (; ; ) {
         if (pos >= len) break;
-        if (str[pos] === "<") {
-          if (str.substr(pos, 2) === "</") {
-            const end = str.indexOf(">", pos);
+        if (str.charCodeAt(pos) === 60) {
+          if (str.charCodeAt(pos + 1) === 47) {
+            const end = str.indexOf(">", pos + 2);
             pos = end < 0 ? len : end + 1;
             break;
           }
           const child = parseEl();
           if (child) el.children.push(child);
         } else {
-          text += str[pos++];
+          const lt = str.indexOf("<", pos);
+          const seg = lt < 0 ? str.slice(pos) : str.slice(pos, lt);
+          text = text ? text + seg : seg;
+          pos = lt < 0 ? len : lt;
         }
       }
       if (text) {
-        el.rawText = unescapeXml(text);
+        el.rawText = text.indexOf("&") >= 0 ? unescapeXml(text) : text;
         el.text = el.rawText.trim();
       }
       return el;
@@ -1029,72 +1126,155 @@
     ];
   }
   function pathToPdf(d, tm) {
-    const re = /[MLCQAZ]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g;
-    const toks = String(d).match(re) || [];
+    const s = typeof d === "string" ? d : String(d);
+    const len = s.length;
     const out = [];
-    let i = 0;
+    let pos = 0;
     let curX = 0, curY = 0, subX = 0, subY = 0;
-    let prevCmd = "";
-    const read = () => parseFloat(toks[i++]);
-    const isLetter = (t) => /^[MLCQAZ]$/.test(t);
-    const xf = (x, y) => tm ? [tm[0] * x + tm[2] * y + tm[4], tm[1] * x + tm[3] * y + tm[5]] : [x, y];
-    while (i < toks.length) {
-      let cmd = toks[i];
-      if (isLetter(cmd)) {
-        i++;
+    let prevCmd = 0;
+    const hasTm = !!tm;
+    const ma = hasTm ? tm[0] : 1, mb = hasTm ? tm[1] : 0;
+    const mc = hasTm ? tm[2] : 0, md = hasTm ? tm[3] : 1;
+    const me = hasTm ? tm[4] : 0, mf = hasTm ? tm[5] : 0;
+    function isCmdCode(c) {
+      return c === 77 || c === 76 || c === 67 || c === 81 || c === 65 || c === 90;
+    }
+    function skipSep() {
+      while (pos < len) {
+        const c = s.charCodeAt(pos);
+        if (isCmdCode(c) || c >= 48 && c <= 57 || c === 45 || c === 43 || c === 46) return;
+        pos++;
+      }
+    }
+    function readNum() {
+      skipSep();
+      if (pos >= len) return NaN;
+      let c = s.charCodeAt(pos);
+      if (isCmdCode(c)) return NaN;
+      const start = pos;
+      if (c === 45 || c === 43) pos++;
+      let hasDigit = false;
+      while (pos < len) {
+        c = s.charCodeAt(pos);
+        if (c >= 48 && c <= 57) {
+          hasDigit = true;
+          pos++;
+        } else break;
+      }
+      if (pos < len && s.charCodeAt(pos) === 46) {
+        pos++;
+        while (pos < len) {
+          c = s.charCodeAt(pos);
+          if (c >= 48 && c <= 57) {
+            hasDigit = true;
+            pos++;
+          } else break;
+        }
+      }
+      if (!hasDigit) return NaN;
+      if (pos < len) {
+        c = s.charCodeAt(pos);
+        if (c === 101 || c === 69) {
+          const ePos = pos;
+          pos++;
+          if (pos < len && (s.charCodeAt(pos) === 45 || s.charCodeAt(pos) === 43)) pos++;
+          let expDigit = false;
+          while (pos < len) {
+            c = s.charCodeAt(pos);
+            if (c >= 48 && c <= 57) {
+              expDigit = true;
+              pos++;
+            } else break;
+          }
+          if (!expDigit) pos = ePos;
+        }
+      }
+      return +s.slice(start, pos);
+    }
+    for (; ; ) {
+      skipSep();
+      if (pos >= len) break;
+      let cmd = s.charCodeAt(pos);
+      if (isCmdCode(cmd)) {
+        pos++;
         prevCmd = cmd;
       } else {
-        cmd = prevCmd === "M" ? "L" : prevCmd || "L";
+        cmd = prevCmd === 77 ? 76 : prevCmd || 76;
       }
-      if (cmd === "Z") {
+      if (cmd === 90) {
         out.push("h");
         curX = subX;
         curY = subY;
         continue;
       }
-      const arity = cmd === "C" ? 6 : cmd === "Q" ? 4 : cmd === "A" ? 7 : 2;
-      do {
-        if (i >= toks.length || isLetter(toks[i])) break;
-        const p = [];
-        for (let k = 0; k < arity; k++) p.push(read());
-        if (p.some((v) => !isFinite(v))) break;
-        if (cmd === "M") {
-          const q = xf(p[0], p[1]);
-          curX = q[0];
-          curY = q[1];
-          out.push(fmtNum(curX) + " " + fmtNum(curY) + " m");
-          subX = curX;
-          subY = curY;
-          prevCmd = "L";
-        } else if (cmd === "L") {
-          const q = xf(p[0], p[1]);
-          curX = q[0];
-          curY = q[1];
-          out.push(fmtNum(curX) + " " + fmtNum(curY) + " l");
-        } else if (cmd === "C") {
-          const q1 = xf(p[0], p[1]), q2 = xf(p[2], p[3]), q3 = xf(p[4], p[5]);
-          curX = q3[0];
-          curY = q3[1];
-          out.push(fmtNum(q1[0]) + " " + fmtNum(q1[1]) + " " + fmtNum(q2[0]) + " " + fmtNum(q2[1]) + " " + fmtNum(curX) + " " + fmtNum(curY) + " c");
-        } else if (cmd === "Q") {
-          const q1 = xf(p[0], p[1]), q2 = xf(p[2], p[3]);
-          const c1x = curX + (q1[0] - curX) * 2 / 3;
-          const c1y = curY + (q1[1] - curY) * 2 / 3;
-          const c2x = q2[0] + (q1[0] - q2[0]) * 2 / 3;
-          const c2y = q2[1] + (q1[1] - q2[1]) * 2 / 3;
-          curX = q2[0];
-          curY = q2[1];
+      for (; ; ) {
+        skipSep();
+        if (pos >= len || isCmdCode(s.charCodeAt(pos))) break;
+        if (cmd === 77 || cmd === 76) {
+          const x = readNum(), y = readNum();
+          if (!isFinite(x) || !isFinite(y)) break;
+          if (hasTm) {
+            curX = ma * x + mc * y + me;
+            curY = mb * x + md * y + mf;
+          } else {
+            curX = x;
+            curY = y;
+          }
+          if (cmd === 77) {
+            out.push(fmtNum(curX) + " " + fmtNum(curY) + " m");
+            subX = curX;
+            subY = curY;
+            prevCmd = 76;
+            cmd = 76;
+          } else {
+            out.push(fmtNum(curX) + " " + fmtNum(curY) + " l");
+          }
+        } else if (cmd === 67) {
+          const x1 = readNum(), y1 = readNum(), x2 = readNum(), y2 = readNum(), x3 = readNum(), y3 = readNum();
+          if (!isFinite(x1) || !isFinite(y1) || !isFinite(x2) || !isFinite(y2) || !isFinite(x3) || !isFinite(y3)) break;
+          let q1x = x1, q1y = y1, q2x = x2, q2y = y2, q3x = x3, q3y = y3;
+          if (hasTm) {
+            q1x = ma * x1 + mc * y1 + me;
+            q1y = mb * x1 + md * y1 + mf;
+            q2x = ma * x2 + mc * y2 + me;
+            q2y = mb * x2 + md * y2 + mf;
+            q3x = ma * x3 + mc * y3 + me;
+            q3y = mb * x3 + md * y3 + mf;
+          }
+          curX = q3x;
+          curY = q3y;
+          out.push(fmtNum(q1x) + " " + fmtNum(q1y) + " " + fmtNum(q2x) + " " + fmtNum(q2y) + " " + fmtNum(curX) + " " + fmtNum(curY) + " c");
+        } else if (cmd === 81) {
+          const x1 = readNum(), y1 = readNum(), x2 = readNum(), y2 = readNum();
+          if (!isFinite(x1) || !isFinite(y1) || !isFinite(x2) || !isFinite(y2)) break;
+          let q1x = x1, q1y = y1, q2x = x2, q2y = y2;
+          if (hasTm) {
+            q1x = ma * x1 + mc * y1 + me;
+            q1y = mb * x1 + md * y1 + mf;
+            q2x = ma * x2 + mc * y2 + me;
+            q2y = mb * x2 + md * y2 + mf;
+          }
+          const c1x = curX + (q1x - curX) * 2 / 3;
+          const c1y = curY + (q1y - curY) * 2 / 3;
+          const c2x = q2x + (q1x - q2x) * 2 / 3;
+          const c2y = q2y + (q1y - q2y) * 2 / 3;
+          curX = q2x;
+          curY = q2y;
           out.push(fmtNum(c1x) + " " + fmtNum(c1y) + " " + fmtNum(c2x) + " " + fmtNum(c2y) + " " + fmtNum(curX) + " " + fmtNum(curY) + " c");
         } else {
-          const q = xf(p[5], p[6]);
-          const segs = arcToCubics(curX, curY, p[0], p[1], p[2], p[3], p[4], q[0], q[1]);
-          for (const s of segs) {
-            out.push(fmtNum(s.c1[0]) + " " + fmtNum(s.c1[1]) + " " + fmtNum(s.c2[0]) + " " + fmtNum(s.c2[1]) + " " + fmtNum(s.p[0]) + " " + fmtNum(s.p[1]) + " c");
+          const rx = readNum(), ry = readNum(), rot = readNum(), laf = readNum(), sf = readNum(), ax = readNum(), ay = readNum();
+          if (!isFinite(rx) || !isFinite(ry) || !isFinite(rot) || !isFinite(laf) || !isFinite(sf) || !isFinite(ax) || !isFinite(ay)) break;
+          const qx = hasTm ? ma * ax + mc * ay + me : ax;
+          const qy = hasTm ? mb * ax + md * ay + mf : ay;
+          const segs = arcToCubics(curX, curY, rx, ry, rot, laf, sf, qx, qy);
+          for (let k = 0; k < segs.length; k++) {
+            const seg = segs[k];
+            out.push(fmtNum(seg.c1[0]) + " " + fmtNum(seg.c1[1]) + " " + fmtNum(seg.c2[0]) + " " + fmtNum(seg.c2[1]) + " " + fmtNum(seg.p[0]) + " " + fmtNum(seg.p[1]) + " c");
           }
-          curX = q[0];
-          curY = q[1];
+          curX = qx;
+          curY = qy;
         }
-      } while (i < toks.length && !isLetter(toks[i]));
+      }
     }
     return out.join(" ");
   }
@@ -1102,10 +1282,11 @@
   // ofd2pdf/svg/transform.js
   function parseTransform(str) {
     let m = [1, 0, 0, 1, 0, 0];
+    if (!str) return m;
     const re = /(translate|matrix|scale|rotate)\(([^)]*)\)/g;
     let mm;
-    while (mm = re.exec(str || "")) {
-      const args = mm[2].trim().split(/[\s,]+/).map(Number);
+    while (mm = re.exec(str)) {
+      const args = numList(mm[2]);
       let t;
       if (mm[1] === "translate") {
         t = [1, 0, 0, 1, args[0] || 0, args[1] || 0];
@@ -1132,12 +1313,14 @@
     return m;
   }
   function parseRotate(str) {
-    const m = /rotate\(\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(str || "");
+    if (!str) return null;
+    const m = /rotate\(\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(str);
     if (!m) return null;
     return { ang: parseFloat(m[1]) * Math.PI / 180, cx: parseFloat(m[2]), cy: parseFloat(m[3]) };
   }
   function parseClipRef(str) {
-    const m = /url\(\s*#([^)\s]+)\s*\)/.exec(str || "");
+    if (!str || str.indexOf("url(") < 0) return null;
+    const m = /url\(\s*#([^)\s]+)\s*\)/.exec(str);
     return m ? m[1] : null;
   }
 
@@ -1310,7 +1493,9 @@
 
   // ofd2pdf/pdf/render.js
   function blendOf(el) {
-    const m = /mix-blend-mode\s*:\s*([a-zA-Z]+)/.exec(el.attrs.style || "");
+    const st = el.attrs.style;
+    if (!st || st.indexOf("mix-blend-mode") < 0) return null;
+    const m = /mix-blend-mode\s*:\s*([a-zA-Z]+)/.exec(st);
     const b = m ? m[1].toLowerCase() : "";
     return b && b !== "normal" ? b : null;
   }
@@ -1430,11 +1615,25 @@
     }
     ctx.clips.set(id, shapes);
   }
-  function collectClips(root, ctx) {
+  function collectDefs(root, ctx) {
     (function walk(el) {
-      for (const c of el.children) {
-        if (c.tag === "clippath") registerClip(c, ctx);
-        walk(c);
+      const ch = el.children;
+      for (let i = 0; i < ch.length; i++) {
+        const c = ch[i];
+        const t = c.tag;
+        if (t === "clippath") {
+          registerClip(c, ctx);
+          continue;
+        }
+        if (t === "lineargradient" || t === "radialgradient") {
+          const id = c.attrs.id;
+          if (id && !ctx.gradientDefs.has(id)) {
+            const g = parseGradient(c);
+            if (g) ctx.gradientDefs.set(id, g);
+          }
+          continue;
+        }
+        if (c.children.length) walk(c);
       }
     })(root);
   }
@@ -1535,13 +1734,16 @@
     }
     return tm;
   }
+  function fmtMat(tm) {
+    return fmtNum(tm[0]) + " " + fmtNum(tm[1]) + " " + fmtNum(tm[2]) + " " + fmtNum(tm[3]) + " " + fmtNum(tm[4]) + " " + fmtNum(tm[5]);
+  }
   function pushGlyph(parts, font, ch, tm, size) {
     const hex = encodeChar(font, ch);
-    parts.push(tm.map(fmtNum).join(" ") + " Tm");
+    parts.push(fmtMat(tm) + " Tm");
     parts.push("<" + hex + "> Tj");
     if (font.syntheticBold) {
       const dx = tm[0] * size * 0.025, dy = tm[1] * size * 0.025;
-      parts.push([tm[0], tm[1], tm[2], tm[3], tm[4] + dx, tm[5] + dy].map(fmtNum).join(" ") + " Tm");
+      parts.push(fmtNum(tm[0]) + " " + fmtNum(tm[1]) + " " + fmtNum(tm[2]) + " " + fmtNum(tm[3]) + " " + fmtNum(tm[4] + dx) + " " + fmtNum(tm[5] + dy) + " Tm");
       parts.push("<" + hex + "> Tj");
     }
   }
@@ -1585,8 +1787,8 @@
     parts.push(fmtNum(fill.r / 255) + " " + fmtNum(fill.g / 255) + " " + fmtNum(fill.b / 255) + " rg");
     for (let ti = 0; ti < textRuns.length; ti++) {
       const ts = textRuns[ti];
-      const chars = Array.from(ts.text);
-      if (!chars.length) continue;
+      const txt = ts.text;
+      if (!txt) continue;
       const xs = numList(ts.x);
       const ys = numList(ts.y);
       const rot = parseRotate(ts.transform);
@@ -1595,13 +1797,32 @@
         const x0 = xs[0] || 0;
         const y0 = ys[0] || 0;
         const tm = glyphMatrix(m, x0, y0, font, rot);
-        parts.push(tm.map(fmtNum).join(" ") + " Tm");
-        parts.push("<" + chars.map((c) => encodeChar(font, c)).join("") + "> Tj");
+        parts.push(fmtMat(tm) + " Tm");
+        let hex = "";
+        for (const c of txt) hex += encodeChar(font, c);
+        parts.push("<" + hex + "> Tj");
       } else {
-        for (let i = 0; i < chars.length; i++) {
-          const x = i < xs.length ? xs[i] : xs.length ? xs[xs.length - 1] : 0;
-          const y = i < ys.length ? ys[i] : ys.length ? ys[ys.length - 1] : 0;
-          pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
+        let hasSurrogate = false;
+        for (let k = 0; k < txt.length; k++) {
+          const cc = txt.charCodeAt(k);
+          if (cc >= 55296 && cc <= 57343) {
+            hasSurrogate = true;
+            break;
+          }
+        }
+        if (!hasSurrogate) {
+          for (let i = 0; i < txt.length; i++) {
+            const x = i < xs.length ? xs[i] : xs.length ? xs[xs.length - 1] : 0;
+            const y = i < ys.length ? ys[i] : ys.length ? ys[ys.length - 1] : 0;
+            pushGlyph(parts, font, txt[i], glyphMatrix(m, x, y, font, rot), fontSize);
+          }
+        } else {
+          const chars = Array.from(txt);
+          for (let i = 0; i < chars.length; i++) {
+            const x = i < xs.length ? xs[i] : xs.length ? xs[xs.length - 1] : 0;
+            const y = i < ys.length ? ys[i] : ys.length ? ys[ys.length - 1] : 0;
+            pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
+          }
         }
       }
     }
@@ -1628,18 +1849,31 @@
     parts.push("/" + name + " Do");
     parts.push("Q");
   }
-  async function renderGroup(el, ctx, parts) {
-    const m = parseTransform(el.attrs.transform || "");
-    const op = parseFloat(el.attrs.opacity);
+  function renderGroup(el, ctx, parts) {
+    const m = el.attrs.transform ? parseTransform(el.attrs.transform) : null;
+    const op = el.attrs.opacity ? parseFloat(el.attrs.opacity) : NaN;
     const gs = ensureGState(op && op < 1 ? op : null, blendOf(el), ctx);
-    const hasM = m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 1 || m[4] !== 0 || m[5] !== 0;
+    const hasM = m && (m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 1 || m[4] !== 0 || m[5] !== 0);
     const clipId = parseClipRef(el.attrs["clip-path"]);
     parts.push("q");
-    if (hasM) parts.push(m.map(fmtNum).join(" ") + " cm");
+    if (hasM) parts.push(fmtMat(m) + " cm");
     if (clipId) emitClip(clipId, ctx, parts);
     if (gs) parts.push("/" + gs + " gs");
-    for (const child of el.children) await renderElement(child, ctx, parts);
+    const ch = el.children;
+    for (let i = 0; i < ch.length; i++) {
+      const r = renderElement(ch[i], ctx, parts);
+      if (r) {
+        return r.then(async () => {
+          for (let j = i + 1; j < ch.length; j++) {
+            const next = renderElement(ch[j], ctx, parts);
+            if (next) await next;
+          }
+          parts.push("Q");
+        });
+      }
+    }
     parts.push("Q");
+    return null;
   }
   function renderShape(el, ctx, parts) {
     switch (el.tag) {
@@ -1660,15 +1894,9 @@
         break;
     }
   }
-  async function renderElement(el, ctx, parts) {
-    if (el.tag === "g") {
-      await renderGroup(el, ctx, parts);
-      return;
-    }
-    if (el.tag === "image") {
-      await renderImage(el, ctx, parts);
-      return;
-    }
+  function renderElement(el, ctx, parts) {
+    if (el.tag === "g") return renderGroup(el, ctx, parts);
+    if (el.tag === "image") return renderImage(el, ctx, parts);
     const clipId = parseClipRef(el.attrs["clip-path"]);
     if (clipId && ctx.clips && ctx.clips.has(clipId)) {
       const probe = [];
@@ -1676,23 +1904,11 @@
         parts.push("q", ...probe);
         renderShape(el, ctx, parts);
         parts.push("Q");
-        return;
+        return null;
       }
     }
     renderShape(el, ctx, parts);
-  }
-  function collectGradients(root, ctx) {
-    (function walk(el) {
-      if (el.tag === "lineargradient" || el.tag === "radialgradient") {
-        const id = el.attrs.id;
-        if (id && !ctx.gradientDefs.has(id)) {
-          const g = parseGradient(el);
-          if (g) ctx.gradientDefs.set(id, g);
-        }
-        return;
-      }
-      for (const c of el.children) walk(c);
-    })(root);
+    return null;
   }
   async function svgToContentStream(svgStr, pageWmm, pageHmm, ctx) {
     ctx = ctx || {};
@@ -1709,13 +1925,16 @@
     ctx.pageW = pageWmm;
     ctx.pageH = pageHmm;
     const root = parseSvgXml(svgStr);
-    collectClips(root, ctx);
-    collectGradients(root, ctx);
+    collectDefs(root, ctx);
     const parts = [];
     const pageHpt = pageHmm * MM_TO_PT;
     parts.push("q");
     parts.push(fmtNum(MM_TO_PT) + " 0 0 " + fmtNum(-MM_TO_PT) + " 0 " + fmtNum(pageHpt) + " cm");
-    for (const child of root.children) await renderElement(child, ctx, parts);
+    const ch = root.children;
+    for (let i = 0; i < ch.length; i++) {
+      const r = renderElement(ch[i], ctx, parts);
+      if (r) await r;
+    }
     parts.push("Q");
     return parts.join("\n");
   }

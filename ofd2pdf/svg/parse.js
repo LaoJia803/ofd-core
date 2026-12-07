@@ -9,64 +9,96 @@ import { unescapeXml } from "../core/util.js";
 export function parseSvgXml(str) {
   let pos = 0;
   const len = str.length;
-  function skipWs() { while (pos < len && /\s/.test(str[pos])) pos++; }
+  function skipWs() {
+    while (pos < len) {
+      const c = str.charCodeAt(pos);
+      if (c === 32 || c === 9 || c === 10 || c === 13) pos++;
+      else break;
+    }
+  }
   function parseEl() {
-    if (str.substr(pos, 4) === '<!--') {
+    if (str.charCodeAt(pos + 1) === 33 && str.charCodeAt(pos + 2) === 45 && str.charCodeAt(pos + 3) === 45) {
       const end = str.indexOf('-->', pos + 4);
       pos = end < 0 ? len : end + 3;
       return null;
     }
     pos++; // 跳过 '<'
     skipWs();
-    let tag = '';
-    while (pos < len && !/[\s/>]/.test(str[pos])) tag += str[pos++];
-    const el = { tag: tag.toLowerCase(), attrs: {}, children: [], text: '', rawText: '' };
+    const tagStart = pos;
+    while (pos < len) {
+      const c = str.charCodeAt(pos);
+      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 47 || c === 62) break;
+      pos++;
+    }
+    const el = { tag: str.slice(tagStart, pos).toLowerCase(), attrs: {}, children: [], text: '', rawText: '' };
     skipWs();
     // 属性
     for (;;) {
       if (pos >= len) break;
-      const ch = str[pos];
-      if (ch === '/') {
+      const ch = str.charCodeAt(pos);
+      if (ch === 47) { // '/'
         pos++; skipWs();
-        if (str[pos] === '>') { pos++; return el; }
+        if (pos < len && str.charCodeAt(pos) === 62) { pos++; return el; }
+        continue;
       }
-      if (ch === '>') { pos++; break; }
-      let name = '';
-      while (pos < len && !/[\s=/>]/.test(str[pos])) name += str[pos++];
+      if (ch === 62) { pos++; break; } // '>'
+      const nameStart = pos;
+      while (pos < len) {
+        const c = str.charCodeAt(pos);
+        if (c === 32 || c === 9 || c === 10 || c === 13 || c === 61 || c === 47 || c === 62) break;
+        pos++;
+      }
+      const name = str.slice(nameStart, pos);
       skipWs();
       let value = '';
-      if (str[pos] === '=') {
+      if (pos < len && str.charCodeAt(pos) === 61) { // '='
         pos++; skipWs();
-        if (str[pos] === '"' || str[pos] === "'") {
-          const q = str[pos++];
-          while (pos < len && str[pos] !== q) value += str[pos++];
+        const q = pos < len ? str.charCodeAt(pos) : 0;
+        if (q === 34 || q === 39) { // '"' | "'"
           pos++;
+          const qIdx = str.indexOf(q === 34 ? '"' : "'", pos);
+          if (qIdx < 0) {
+            value = str.slice(pos);
+            pos = len;
+          } else {
+            value = str.slice(pos, qIdx);
+            pos = qIdx + 1;
+          }
         } else {
-          while (pos < len && !/[\s/>]/.test(str[pos])) value += str[pos++];
+          const valStart = pos;
+          while (pos < len) {
+            const c = str.charCodeAt(pos);
+            if (c === 32 || c === 9 || c === 10 || c === 13 || c === 47 || c === 62) break;
+            pos++;
+          }
+          value = str.slice(valStart, pos);
         }
       }
-      if (name) el.attrs[name] = unescapeXml(value);
+      if (name) el.attrs[name] = value.indexOf('&') >= 0 ? unescapeXml(value) : value;
       skipWs();
     }
     // 子元素 / 文本
     let text = '';
     for (;;) {
       if (pos >= len) break;
-      if (str[pos] === '<') {
-        if (str.substr(pos, 2) === '</') {
-          const end = str.indexOf('>', pos);
+      if (str.charCodeAt(pos) === 60) { // '<'
+        if (str.charCodeAt(pos + 1) === 47) { // '</'
+          const end = str.indexOf('>', pos + 2);
           pos = end < 0 ? len : end + 1;
           break;
         }
         const child = parseEl();
         if (child) el.children.push(child);
       } else {
-        text += str[pos++];
+        const lt = str.indexOf('<', pos);
+        const seg = lt < 0 ? str.slice(pos) : str.slice(pos, lt);
+        text = text ? text + seg : seg;
+        pos = lt < 0 ? len : lt;
       }
     }
     if (text) {
       // text 去掉首尾空白（元素间排版）；rawText 原样保留，供 tspan 逐字定位使用
-      el.rawText = unescapeXml(text);
+      el.rawText = text.indexOf('&') >= 0 ? unescapeXml(text) : text;
       el.text = el.rawText.trim();
     }
     return el;

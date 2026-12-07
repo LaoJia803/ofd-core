@@ -300,6 +300,60 @@ function hasSurrogatePair(s) {
   return false;
 }
 
+// 流式展开 DeltaX/DeltaY 直接写入坐标数组，避免常规水平文本分配中间 expandDelta 数组
+function fillCoordsFromDelta(outArr, charLen, v0, deltaStr, hScale) {
+  let v = v0;
+  const scale = hScale !== 1;
+  if (!deltaStr) {
+    const s = (scale ? v / hScale : v).toFixed(4);
+    for (let i = 0; i < charLen; i++) outArr[i] = s;
+    return;
+  }
+  const n = deltaStr.length;
+  let p = 0;
+  let repLeft = 0;
+  let repVal = 0;
+  for (let i = 0; i < charLen; i++) {
+    outArr[i] = (scale ? v / hScale : v).toFixed(4);
+    if (i + 1 >= charLen) break;
+    if (repLeft > 0) {
+      v += repVal;
+      repLeft--;
+      continue;
+    }
+    while (p < n) {
+      while (p < n && deltaStr.charCodeAt(p) <= 32) p++;
+      if (p >= n) break;
+      const c = deltaStr.charCodeAt(p);
+      if (
+        (c === 103 || c === 71) &&
+        (p + 1 >= n || deltaStr.charCodeAt(p + 1) <= 32)
+      ) {
+        p++;
+        while (p < n && deltaStr.charCodeAt(p) <= 32) p++;
+        let s = p;
+        while (p < n && deltaStr.charCodeAt(p) > 32) p++;
+        const cnt = parseInt(deltaStr.slice(s, p), 10);
+        while (p < n && deltaStr.charCodeAt(p) <= 32) p++;
+        s = p;
+        while (p < n && deltaStr.charCodeAt(p) > 32) p++;
+        const val = parseFloat(deltaStr.slice(s, p));
+        if (cnt > 0) {
+          v += val;
+          repLeft = cnt - 1;
+          repVal = val;
+          break;
+        }
+      } else {
+        const s = p;
+        while (p < n && deltaStr.charCodeAt(p) > 32) p++;
+        v += parseFloat(deltaStr.slice(s, p));
+        break;
+      }
+    }
+  }
+}
+
 // 渲染单个 TextCode 的 tspan 片段。
 // 「无轮廓字符」的判定：**cmap 与 Glyphs 双重确认**，缺一不可。
 function buildTextCodeParts(
@@ -317,11 +371,6 @@ function buildTextCodeParts(
   const isBmp = !hasSurrogatePair(txt);
   const chars = isBmp ? null : Array.from(txt);
   const charLen = isBmp ? txt.length : chars.length;
-
-  const dxArr = tc.deltaX ? expandDelta(tc.deltaX) : null;
-  const dyArr = tc.deltaY ? expandDelta(tc.deltaY) : null;
-  const dxLen = dxArr ? dxArr.length : 0;
-  const dyLen = dyArr ? dyArr.length : 0;
 
   let draw = null;
   let anySkip = false;
@@ -348,6 +397,38 @@ function buildTextCodeParts(
       : vertical
         ? readDirection
         : 0;
+
+  // 常规水平 LTR 快路径：直接流式消费 DeltaX/DeltaY，不分配中间数组
+  if (!vertical && !anySkip && !rot && readDirection !== 180) {
+    let xs;
+    if (charLen === 1) {
+      xs = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
+    } else if (!tc.deltaX) {
+      const xStr = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
+      xs = (xStr + " ").repeat(charLen - 1) + xStr;
+    } else {
+      const xsArr = new Array(charLen);
+      fillCoordsFromDelta(xsArr, charLen, ox0, tc.deltaX, hScale);
+      xs = xsArr.join(" ");
+    }
+    let ys;
+    if (!tc.deltaY) {
+      const yStr = oy0.toFixed(4);
+      ys = charLen === 1 ? yStr : (yStr + " ").repeat(charLen - 1) + yStr;
+    } else if (charLen === 1) {
+      ys = oy0.toFixed(4);
+    } else {
+      const ysArr = new Array(charLen);
+      fillCoordsFromDelta(ysArr, charLen, oy0, tc.deltaY, 1);
+      ys = ysArr.join(" ");
+    }
+    return `<tspan x="${xs}" y="${ys}">${escapeXml(txt)}</tspan>`;
+  }
+
+  const dxArr = tc.deltaX ? expandDelta(tc.deltaX) : null;
+  const dyArr = tc.deltaY ? expandDelta(tc.deltaY) : null;
+  const dxLen = dxArr ? dxArr.length : 0;
+  const dyLen = dyArr ? dyArr.length : 0;
   const invHScale = hScale !== 1 ? 1 / hScale : 1;
 
   if (vertical) {
@@ -380,21 +461,12 @@ function buildTextCodeParts(
     }
   }
 
-  // 常规方向：可合并为一个 tspan
+  // RTL 常规无跳过/旋转路径
   if (!anySkip && !rot) {
     const xsArr = new Array(charLen);
-    let ox = ox0;
-    if (hScale === 1 && !rtlPos) {
-      for (let i = 0; i < charLen; i++) {
-        xsArr[i] = ox.toFixed(4);
-        if (i < dxLen) ox += dxArr[i];
-      }
-    } else {
-      for (let i = 0; i < charLen; i++) {
-        const x = rtlPos ? rtlPos[i] : ox;
-        xsArr[i] = (hScale !== 1 ? x / hScale : x).toFixed(4);
-        if (i < dxLen) ox += dxArr[i];
-      }
+    for (let i = 0; i < charLen; i++) {
+      const x = rtlPos[i];
+      xsArr[i] = (hScale !== 1 ? x / hScale : x).toFixed(4);
     }
     let ys;
     if (!dyLen) {

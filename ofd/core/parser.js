@@ -42,29 +42,31 @@ export function parseXml(str) {
       continue;
     }
     if (c1 === 47) {
-      // '/'：闭合标签，校验与栈顶匹配后弹出
+      // '/'：闭合标签，优先无切片比对栈顶标签名
       const gt = str.indexOf(">", lt);
       let s = lt + 2;
       let e = gt < 0 ? n : gt;
       while (s < e && str.charCodeAt(s) <= 32) s++;
       while (e > s && str.charCodeAt(e - 1) <= 32) e--;
-      const name = str.slice(s, e);
       const top = stack[stack.length - 1];
+      const nameLen = e - s;
       if (
         stack.length > 1 &&
-        name &&
-        top.tag !== name &&
-        stripNs(top.tag) !== stripNs(name)
+        nameLen > 0 &&
+        !(top.tag.length === nameLen && str.startsWith(top.tag, s))
       ) {
-        throw new Error(
-          "XML 解析错误: 标签不匹配 <" +
-            top.tag +
-            "> 与 </" +
-            name +
-            ">（位置 " +
-            lt +
-            "）",
-        );
+        const name = str.slice(s, e);
+        if (stripNs(top.tag) !== stripNs(name)) {
+          throw new Error(
+            "XML 解析错误: 标签不匹配 <" +
+              top.tag +
+              "> 与 </" +
+              name +
+              ">（位置 " +
+              lt +
+              "）",
+          );
+        }
       }
       stack.pop();
       i = gt < 0 ? n : gt + 1;

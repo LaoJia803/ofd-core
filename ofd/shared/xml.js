@@ -40,30 +40,38 @@ export function bool(el, name, dflt) {
   return v === "true" || v === "1";
 }
 
-// 避免 .trim().split(/\s+/).map(Number) 产生正则和中间数组
-export function parseBox(str) {
-  if (!str) return { x: 0, y: 0, w: 0, h: 0 };
-  const n = str.length;
-  let i = 0;
-  const next = () => {
+// 避免 .trim().split(/\s+/).map(Number) 产生正则和中间数组；支持直接从原字符串区间解析
+export function parseBoxSlice(str, i, n) {
+  let x = 0, y = 0, w = 0, h = 0;
+  for (let k = 0; k < 4; k++) {
     while (i < n && str.charCodeAt(i) <= 32) i++;
-    if (i >= n) return 0;
+    if (i >= n) break;
     const s = i;
     while (i < n && str.charCodeAt(i) > 32) i++;
-    return Number(str.slice(s, i)) || 0;
-  };
-  return { x: next(), y: next(), w: next(), h: next() };
+    const v = Number(str.slice(s, i)) || 0;
+    if (k === 0) x = v;
+    else if (k === 1) y = v;
+    else if (k === 2) w = v;
+    else h = v;
+  }
+  return { x, y, w, h };
+}
+export function parseBox(str) {
+  if (!str) return { x: 0, y: 0, w: 0, h: 0 };
+  return parseBoxSlice(str, 0, str.length);
+}
+export function parseMatrixSlice(str, i, n) {
+  const m = [0, 0, 0, 0, 0, 0];
+  for (let k = 0; k < 6; k++) {
+    while (i < n && str.charCodeAt(i) <= 32) i++;
+    if (i >= n) break;
+    const s = i;
+    while (i < n && str.charCodeAt(i) > 32) i++;
+    m[k] = Number(str.slice(s, i)) || 0;
+  }
+  return m;
 }
 export function parseMatrix(str) {
   if (!str) return null;
-  const n = str.length;
-  let i = 0;
-  const next = () => {
-    while (i < n && str.charCodeAt(i) <= 32) i++;
-    if (i >= n) return 0;
-    const s = i;
-    while (i < n && str.charCodeAt(i) > 32) i++;
-    return Number(str.slice(s, i)) || 0;
-  };
-  return [next(), next(), next(), next(), next(), next()];
+  return parseMatrixSlice(str, 0, str.length);
 }

@@ -5,6 +5,11 @@ import crypto from "node:crypto";
 // digits 可覆盖 —— 渐变色标的 Position 需要更高精度（值域 [0,1]，4 位只到万分之一）。
 export function fmt(n, digits) {
   if (!isFinite(n)) return '0';
+  if (digits === undefined && n > -1e11 && n < 1e11) {
+    // 默认 4 位小数走数值舍入快路径，避免每次调用走 toFixed + 两次正则替换
+    const r = Math.round(n * 10000) / 10000;
+    return r === 0 ? '0' : String(r);
+  }
   const d = digits === undefined ? 4 : digits;
   let s = n.toFixed(d);
   if (d > 0) s = s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
@@ -13,7 +18,9 @@ export function fmt(n, digits) {
 }
 
 export function esc(s) {
-  return String(s)
+  const str = typeof s === 'string' ? s : String(s);
+  if (!/[&<>"]/.test(str)) return str;
+  return str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

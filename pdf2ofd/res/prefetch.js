@@ -8,23 +8,26 @@ export async function prefetchGradients(page, tc, OPS) {
     if (tc.fnArray[i] === OPS.shadingFill) ids.add(tc.argsArray[i][0]);
   }
   const map = new Map();
-  for (const id of ids) {
-    try {
-      const p = await page.objs.get(id);
-      const stops = extractColorStops(p);
-      if (stops) {
-        map.set(id, {
-          stops,
-          // type: 'axial' | 'radial'
-          type: Array.isArray(p) && typeof p[1] === 'string' ? p[1] : 'axial',
-          p0: Array.isArray(p) && Array.isArray(p[4]) ? p[4] : null,
-          p1: Array.isArray(p) && Array.isArray(p[5]) ? p[5] : null,
-        });
+  if (!ids.size) return map;
+  await Promise.all(
+    Array.from(ids, async (id) => {
+      try {
+        const p = await page.objs.get(id);
+        const stops = extractColorStops(p);
+        if (stops) {
+          map.set(id, {
+            stops,
+            // type: 'axial' | 'radial'
+            type: Array.isArray(p) && typeof p[1] === 'string' ? p[1] : 'axial',
+            p0: Array.isArray(p) && Array.isArray(p[4]) ? p[4] : null,
+            p1: Array.isArray(p) && Array.isArray(p[5]) ? p[5] : null,
+          });
+        }
+      } catch (e) {
+        /* 该 pattern 解析不出来就走平均色兜底 */
       }
-    } catch (e) {
-      /* 该 pattern 解析不出来就走平均色兜底 */
-    }
-  }
+    }),
+  );
   return map;
 }
 
@@ -66,30 +69,39 @@ export async function prefetchPatternColors(page, tc, OPS) {
     }
   }
   const map = new Map();
-  for (const id of ids) {
-    try {
-      const img = await page.objs.get(id);
-      const rgba = img && imageToRgba(img);
-      const c = avgRgba(rgba);
-      if (c) map.set(id, c);
-    } catch (e) {
-      /* 解析不出来就走原色兜底，不阻断整页 */
-    }
-  }
+  if (!ids.size) return map;
+  await Promise.all(
+    Array.from(ids, async (id) => {
+      try {
+        const img = await page.objs.get(id);
+        const rgba = img && imageToRgba(img);
+        const c = avgRgba(rgba);
+        if (c) map.set(id, c);
+      } catch (e) {
+        /* 解析不出来就走原色兜底，不阻断整页 */
+      }
+    }),
+  );
   return map;
 }
 
 export async function waitImages(page, tc, OPS, imageStore) {
-  const ids = [];
+  const pending = [];
+  const seen = new Set();
   for (let i = 0; i < tc.fnArray.length; i++) {
-    if (tc.fnArray[i] === OPS.paintImageXObject) ids.push(tc.argsArray[i][0]);
-  }
-  if (!ids.length) return;
-  const deadline = Date.now() + 8000;
-  for (const id of ids) {
-    while (!page.objs.has(id)) {
-      if (Date.now() > deadline) break;
-      await new Promise((r) => setTimeout(r, 20));
+    if (tc.fnArray[i] === OPS.paintImageXObject) {
+      const id = tc.argsArray[i][0];
+      if (!seen.has(id) && !page.objs.has(id)) {
+        seen.add(id);
+        pending.push(id);
+      }
     }
+  }
+  if (!pending.length) return;
+  const deadline = Date.now() + 8000;
+  let remaining = pending;
+  while (remaining.length && Date.now() <= deadline) {
+    await new Promise((r) => setTimeout(r, 2));
+    remaining = remaining.filter((id) => !page.objs.has(id));
   }
 }

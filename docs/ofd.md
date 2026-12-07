@@ -71,7 +71,7 @@ The artifact is one IIFE with no runtime third-party dependency. XML parsing, SM
 
 ### Lazy parsing + caching
 
-`load()` only parses document metadata (OFD.xml / Document.xml), resources, signatures/seals and annotations, and collects the page path list — **page contents are not parsed** (and `CompositeGraphicUnit` blocks in resource files are indexed for on-demand parsing). Each page's XML is parsed on first `renderPageToString` via `ensurePageParsed` using a single-pass direct parser without building an intermediate XML AST, cached in the page object's `_parsed` field (templates likewise in `templates[i]._parsed`). This means:
+`load()` only parses document metadata (OFD.xml / Document.xml), resources, signature stamp visuals and annotations, and collects the page path list — **page contents are not parsed** (`CompositeGraphicUnit` blocks in resource files are indexed for on-demand parsing, and non-render signature details such as SM3 digests, certificate validity, and seal ASN.1 attributes are extracted lazily on `getSignatures()` / `verifySignature()`). Each page's XML is parsed on first `renderPageToString` via `ensurePageParsed` using a single-pass direct parser without building an intermediate XML AST, cached in the page object's `_parsed` field (templates likewise in `templates[i]._parsed`). This means:
 
 - Large documents (1000+ pages) don't stall during load
 - Only rendered pages consume memory

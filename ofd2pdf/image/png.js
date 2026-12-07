@@ -31,45 +31,66 @@ export function decodePng(bytes, zlib) {
   if (bitDepth !== 8 && bitDepth !== 16) throw new Error('PNG 位深 ' + bitDepth + ' 不支持');
   if ([0, 2, 3, 4, 6].indexOf(colorType) < 0) throw new Error('PNG 颜色类型 ' + colorType + ' 不支持');
   checkImageSize(w, h);
-  let all = new Uint8Array(idat.reduce((s, d) => s + d.length, 0));
-  let off = 0;
-  for (const d of idat) { all.set(d, off); off += d.length; }
-  all = new Uint8Array(zlib.inflateSync(Buffer.from(all)));
+  let rawIdat;
+  if (idat.length === 1) {
+    rawIdat = idat[0];
+  } else {
+    let totalLen = 0;
+    for (let i = 0; i < idat.length; i++) totalLen += idat[i].length;
+    rawIdat = new Uint8Array(totalLen);
+    let off = 0;
+    for (let i = 0; i < idat.length; i++) { rawIdat.set(idat[i], off); off += idat[i].length; }
+  }
+  const inflated = zlib.inflateSync(Buffer.from(rawIdat.buffer, rawIdat.byteOffset, rawIdat.byteLength));
+  const all = new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
   const ch = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
   const depthBytes = bitDepth === 16 ? 2 : 1;
   const bpp = ch * depthBytes;
   const rowBytes = w * ch * depthBytes;
-  const recon = new Uint8Array(h * rowBytes);
-  // 逐行反滤波：按行解出该子图（pass）的原始字节，返回数据与下一个读取位置
-  const readScanlines = (src, pw, ph, passRowBytes) => {
+  // 逐行反滤波：把滤波器分支提到行外，减少每字节的分支与函数调用开销
+  const readScanlines = (src, ph, passRowBytes) => {
     const buf = new Uint8Array(ph * passRowBytes);
     let prev = new Uint8Array(passRowBytes);
     for (let y = 0; y < ph; y++) {
       const f = all[src++];
-      const row = buf.subarray(y * passRowBytes, (y + 1) * passRowBytes);
-      for (let x = 0; x < passRowBytes; x++) {
-        const left = x >= bpp ? row[x - bpp] : 0;
-        const up = prev[x];
-        const ul = x >= bpp ? prev[x - bpp] : 0;
-        let v = all[src++];
-        if (f === 1) v += left;
-        else if (f === 2) v += up;
-        else if (f === 3) v += (left + up) >> 1;
-        else if (f === 4) {
+      const rowOff = y * passRowBytes;
+      const row = buf.subarray(rowOff, rowOff + passRowBytes);
+      if (f === 0) {
+        row.set(all.subarray(src, src + passRowBytes));
+        src += passRowBytes;
+      } else if (f === 1) {
+        for (let x = 0; x < bpp; x++) row[x] = all[src++];
+        for (let x = bpp; x < passRowBytes; x++) row[x] = (all[src++] + row[x - bpp]) & 0xff;
+      } else if (f === 2) {
+        for (let x = 0; x < passRowBytes; x++) row[x] = (all[src++] + prev[x]) & 0xff;
+      } else if (f === 3) {
+        for (let x = 0; x < bpp; x++) row[x] = (all[src++] + (prev[x] >> 1)) & 0xff;
+        for (let x = bpp; x < passRowBytes; x++) row[x] = (all[src++] + ((row[x - bpp] + prev[x]) >> 1)) & 0xff;
+      } else if (f === 4) {
+        for (let x = 0; x < bpp; x++) row[x] = (all[src++] + prev[x]) & 0xff;
+        for (let x = bpp; x < passRowBytes; x++) {
+          const left = row[x - bpp];
+          const up = prev[x];
+          const ul = prev[x - bpp];
           const p = left + up - ul;
-          const pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - ul);
-          v += (pa <= pb && pa <= pc) ? left : (pb <= pc ? up : ul);
+          const pa = p >= left ? p - left : left - p;
+          const pb = p >= up ? p - up : up - p;
+          const pc = p >= ul ? p - ul : ul - p;
+          const pr = (pa <= pb && pa <= pc) ? left : (pb <= pc ? up : ul);
+          row[x] = (all[src++] + pr) & 0xff;
         }
-        row[x] = v & 0xff;
+      } else {
+        for (let x = 0; x < passRowBytes; x++) row[x] = all[src++];
       }
       prev = row;
     }
     return { buf, next: src };
   };
+  let recon;
   if (interlace === 0) {
-    const r = readScanlines(0, w, h, rowBytes);
-    recon.set(r.buf);
+    recon = readScanlines(0, h, rowBytes).buf;
   } else {
+    recon = new Uint8Array(h * rowBytes);
     // Adam7：7 个子图按 (x0,y0,dx,dy) 拆分，逐个子图反滤波后回填到完整图
     const PASSES = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
     let src = 0;
@@ -78,7 +99,7 @@ export function decodePng(bytes, zlib) {
       const pw = Math.ceil((w - x0) / dx), ph = Math.ceil((h - y0) / dy);
       if (pw <= 0 || ph <= 0) continue; // 该子图没有像素
       const passRowBytes = pw * bpp;
-      const r = readScanlines(src, pw, ph, passRowBytes);
+      const r = readScanlines(src, ph, passRowBytes);
       src = r.next;
       for (let py = 0; py < ph; py++) {
         const rowOff = (y0 + py * dy) * rowBytes;
@@ -90,6 +111,10 @@ export function decodePng(bytes, zlib) {
         }
       }
     }
+  }
+  // 8 位不透明真彩 PNG 直接返回 RGB，避免先扩成 RGBA 再拆回 RGB 的双重拷贝
+  if (colorType === 2 && bitDepth === 8 && !trns) {
+    return { rgb: recon, w, h, hasAlpha: false };
   }
   // 展平为 RGBA（4 字节/像素），无透明像素时 hasAlpha=false（无需 SMask）
   const rgba = new Uint8Array(w * h * 4);

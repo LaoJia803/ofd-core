@@ -25,6 +25,111 @@ import {
   text,
 } from "../shared/xml.js";
 
+const _utf8Decoder = new TextDecoder("utf-8");
+
+// 懒提取签名详情（SM3 摘要、ASN.1 证书/印章属性、回退签章时间/算法），
+// 仅在 getSignatures() / verifySignature() 时触发，避免纯预览加载阶段付出 ASN.1 与哈希开销。
+export async function ensureSignatureDetails(sig) {
+  if (!sig || sig._detailsLoaded) return sig;
+  sig._detailsLoaded = true;
+  const sigRaw = sig._sigRaw;
+  const svBytes = sig._svBytes;
+  sig._sigRaw = null;
+  sig._svBytes = null;
+
+  if (sigRaw) {
+    try {
+      const d = await hashBytes(sigRaw, "SM3");
+      let hex = "";
+      for (let i = 0; i < d.length; i++)
+        hex += ("0" + d[i].toString(16)).slice(-2);
+      sig.signatureDigest = hex;
+    } catch (e) {
+      sig.signatureDigest = "";
+    }
+  }
+
+  let sealName = null;
+  let signerName = null;
+  let certs = null;
+  let svTree = null;
+  if (svBytes) {
+    sealName = extractSealName(svBytes);
+    try {
+      certs = collectCerts(svBytes);
+      signerName = extractSignerNameFromCerts(certs, sealName);
+    } catch (e) {
+      certs = [];
+    }
+    if (svBytes.length >= 10) {
+      try {
+        svTree = parseTlvTree(svBytes);
+      } catch (e) {
+        svTree = null;
+      }
+    }
+    sig.signatureValueHex = extractSignatureValue(svBytes);
+  }
+
+  // 回退提取签章时间和签名方法：单次遍历复用的 svTree
+  if ((!sig.signTime || !sig.signatureMethod) && svTree) {
+    try {
+      const tsRe = /^\d{14}Z$/;
+      const signAlgRe =
+        /^(1\.2\.156\.10197\.1\.501|1\.2\.840\.113549\.1\.1\.\d+|1\.2\.840\.10045\.4\.3)$/;
+      (function find(node) {
+        if ((!sig.signTime || !sig.signatureMethod) && node.children) {
+          for (const c of node.children) find(c);
+        }
+        if (!sig.signTime && (node.tag === 0x17 || node.tag === 0x18)) {
+          const s = decodeAscii(node);
+          if (tsRe.test(s)) sig.signTime = s;
+        }
+        if (
+          !sig.signTime &&
+          node.tag === 0x04 &&
+          node.content &&
+          node.content.length >= 14 &&
+          node.content.length <= 20
+        ) {
+          const s = decodeAscii(node);
+          if (tsRe.test(s.trim())) sig.signTime = s.trim();
+        }
+        if (!sig.signatureMethod && node.tag === 0x06) {
+          const oid = oidDotStr(node.content);
+          if (signAlgRe.test(oid)) sig.signatureMethod = oid;
+        }
+      })(svTree);
+      if (!sig.signTime || !sig.signatureMethod) {
+        (function findInOctets(node) {
+          if ((!sig.signTime || !sig.signatureMethod) && node.children) {
+            for (const c of node.children) findInOctets(c);
+          }
+          if (
+            node.tag === 0x04 &&
+            node.content &&
+            node.content.length > 10
+          ) {
+            try {
+              const inner = parseTlvTree(node.content);
+              if (inner) find(inner);
+            } catch (e) {
+              console.warn("[OFD] 签名 SignedValue 嵌套解析失败", e);
+            }
+          }
+        })(svTree);
+      }
+    } catch (e) {
+      /* 签名值解析失败不影响整体 */
+    }
+  }
+
+  sig.signer = signerName || sealName || sig.provider || "";
+  sig.sealAttrs = svTree ? extractSealAttrsFromTree(svTree) : null;
+  sig.certValidity = certs ? certs.map(extractCertValidity).filter(Boolean) : [];
+  return sig;
+}
+
 // ==================== 签名解析 ====================
 export async function parseSignatures(signaturesPath, zip) {
   const stamps = [];
@@ -39,7 +144,7 @@ export async function parseSignatures(signaturesPath, zip) {
     const sigPath = resolvePath(signaturesPath, sigBaseLoc);
     const sigRaw = readEntrySync(zip, sigPath);
     if (!sigRaw) continue;
-    const sigXmlText = new TextDecoder("utf-8").decode(sigRaw);
+    const sigXmlText = _utf8Decoder.decode(sigRaw);
     const sigRoot = parseXml(sigXmlText).documentElement;
     const signedInfo = child(sigRoot, "SignedInfo");
 
@@ -71,17 +176,6 @@ export async function parseSignatures(signaturesPath, zip) {
           });
         }
       }
-    }
-
-    let signatureDigest = "";
-    try {
-      const d = await hashBytes(sigRaw, "SM3");
-      let hex = "";
-      for (let i = 0; i < d.length; i++)
-        hex += ("0" + d[i].toString(16)).slice(-2);
-      signatureDigest = hex;
-    } catch (e) {
-      signatureDigest = "";
     }
 
     let sealDataUrl = null;
@@ -131,82 +225,6 @@ export async function parseSignatures(signaturesPath, zip) {
       }
     }
 
-    let sealName = null;
-    let signerName = null;
-    let certs = null;
-    let svTree = null;
-    if (svBytes) {
-      sealName = extractSealName(svBytes);
-      try {
-        certs = collectCerts(svBytes);
-        signerName = extractSignerNameFromCerts(certs, sealName);
-      } catch (e) {
-        certs = [];
-      }
-      if (svBytes.length >= 10) {
-        try {
-          svTree = parseTlvTree(svBytes);
-        } catch (e) {
-          svTree = null;
-        }
-      }
-    }
-    const signatureValueHex = svBytes ? extractSignatureValue(svBytes) : "";
-
-    // 回退提取签章时间和签名方法：单次遍历复用的 svTree
-    if ((!signTime || !signatureMethod) && svTree) {
-      try {
-        const tsRe = /^\d{14}Z$/;
-        const signAlgRe =
-          /^(1\.2\.156\.10197\.1\.501|1\.2\.840\.113549\.1\.1\.\d+|1\.2\.840\.10045\.4\.3)$/;
-        (function find(node) {
-          if ((!signTime || !signatureMethod) && node.children) {
-            for (const c of node.children) find(c);
-          }
-          if (!signTime && (node.tag === 0x17 || node.tag === 0x18)) {
-            const s = decodeAscii(node);
-            if (tsRe.test(s)) signTime = s;
-          }
-          if (
-            !signTime &&
-            node.tag === 0x04 &&
-            node.content &&
-            node.content.length >= 14 &&
-            node.content.length <= 20
-          ) {
-            const s = decodeAscii(node);
-            if (tsRe.test(s.trim())) signTime = s.trim();
-          }
-          if (!signatureMethod && node.tag === 0x06) {
-            const oid = oidDotStr(node.content);
-            if (signAlgRe.test(oid)) signatureMethod = oid;
-          }
-        })(svTree);
-        // 递归进入 OCTET_STRING（签名时间可能嵌套其中）
-        if (!signTime || !signatureMethod) {
-          (function findInOctets(node) {
-            if ((!signTime || !signatureMethod) && node.children) {
-              for (const c of node.children) findInOctets(c);
-            }
-            if (
-              node.tag === 0x04 &&
-              node.content &&
-              node.content.length > 10
-            ) {
-              try {
-                const inner = parseTlvTree(node.content);
-                if (inner) find(inner);
-              } catch (e) {
-                console.warn("[OFD] 签名 SignedValue 嵌套解析失败", e);
-              }
-            }
-          })(svTree);
-        }
-      } catch (e) {
-        /* 签名值解析失败不影响整体 */
-      }
-    }
-
     const pageRefs = [];
     const positions = [];
     if (signedInfo) {
@@ -219,7 +237,7 @@ export async function parseSignatures(signaturesPath, zip) {
           boundary,
           clip,
           sealDataUrl,
-          sealName,
+          sealName: null,
           sealOfd,
         });
         if (pageRef && pageRefs.indexOf(pageRef) < 0) pageRefs.push(pageRef);
@@ -227,14 +245,9 @@ export async function parseSignatures(signaturesPath, zip) {
       }
     }
 
-    const sealAttrs = svTree ? extractSealAttrsFromTree(svTree) : null;
-    const certValidity = certs
-      ? certs.map(extractCertValidity).filter(Boolean)
-      : [];
-
     signatures.push({
       id: attr(sig, "ID") || "",
-      signer: signerName || sealName || provider || "",
+      signer: provider || "",
       signTime,
       provider,
       providerVersion,
@@ -248,11 +261,14 @@ export async function parseSignatures(signaturesPath, zip) {
       signedValuePath,
       signedValueSize: svBytes ? svBytes.length : 0,
       signaturePath: "/" + sigPath,
-      signatureDigest,
-      signatureValueHex,
-      sealAttrs,
-      certValidity,
+      signatureDigest: "",
+      signatureValueHex: "",
+      sealAttrs: null,
+      certValidity: [],
       hasSignedValue: !!(svBytes && svBytes.length),
+      _detailsLoaded: false,
+      _sigRaw: sigRaw,
+      _svBytes: svBytes,
     });
   }
   return { stamps, signatures };

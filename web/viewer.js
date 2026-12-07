@@ -186,11 +186,19 @@
       state.pageCount = OFD.getPageCount(ofd);
       els.numPages.textContent = '/ ' + state.pageCount;
 
-      // 获取每页尺寸（图像已懒加载，此处只解析页面 XML，很快）
-      for (let i = 0; i < state.pageCount; i++) {
-        const dim = await OFD.getPageDimensions(ofd, i);
-        if (token !== state.loadToken) return false; // 加载期间切走了文件，立即停止
-        state.pageDimensions.push(dim);
+      // 首屏仅解析第 1 页尺寸，其余页先沿用默认/首页尺寸占位，待懒渲染到对应页时再按实际尺寸校正，
+      // 避免多页文档在首屏前就把所有页面 XML 全量解析一遍
+      if (state.pageCount > 0) {
+        const firstDim = await OFD.getPageDimensions(ofd, 0);
+        if (token !== state.loadToken) return false;
+        const fallbackBox = ofd.document && ofd.document.pageBox;
+        const defaultDim = fallbackBox && fallbackBox.w > 0 && fallbackBox.h > 0
+          ? { width: fallbackBox.w, height: fallbackBox.h }
+          : firstDim;
+        state.pageDimensions.push(firstDim);
+        for (let i = 1; i < state.pageCount; i++) {
+          state.pageDimensions.push({ width: defaultDim.width, height: defaultDim.height });
+        }
       }
 
       setProgress(50);
@@ -224,7 +232,7 @@
   }
 
   async function buildPageSlots() {
-    const ofd = state.ofd;
+    const frag = document.createDocumentFragment();
     for (let i = 0; i < state.pageCount; i++) {
       const dim = state.pageDimensions[i];
       const pxW = Math.round(dim.width * PX_PER_MM);
@@ -254,12 +262,14 @@
           setCurrentPage(i, false);
         }
       });
-      els.viewer.appendChild(slot);
+      frag.appendChild(slot);
       state.pageContainers.push(slot);
     }
+    els.viewer.appendChild(frag);
   }
 
   function renderThumbnails() {
+    const frag = document.createDocumentFragment();
     for (let i = 0; i < state.pageCount; i++) {
       const thumb = document.createElement('div');
       thumb.className = 'thumbnail';
@@ -272,36 +282,44 @@
       label.className = 'thumb-label';
       label.textContent = (i + 1) + ' / ' + state.pageCount;
       thumb.appendChild(label);
-      els.thumbnailView.appendChild(thumb);
+      frag.appendChild(thumb);
     }
+    els.thumbnailView.appendChild(frag);
     renderVisibleThumbnails();
     updateThumbnailSelection();
   }
 
   function renderVisibleThumbnails() {
+    // 侧边栏关闭或不在缩略图视图时不触发渲染，避免打开文档时白白渲染不可见缩略图
+    if (!els.outer.classList.contains('sidebarOpen') || state.sidebarView !== 'thumb') return;
     const container = els.thumbnailView;
     const rect = container.getBoundingClientRect();
+    if (rect.height <= 0) return;
     const top = rect.top - 400;     // 上下各留 400px 预渲染缓冲
     const bottom = rect.bottom + 400;
     const thumbs = container.children;
     for (let i = 0; i < thumbs.length; i++) {
       const thumb = thumbs[i];
-      if (thumb.querySelector('svg')) continue;   // 已渲染过
       const r = thumb.getBoundingClientRect();
-      if (r.bottom >= top && r.top <= bottom) {
-        renderThumbnail(parseInt(thumb.dataset.pageIndex, 10), thumb);
-      }
+      if (r.top > bottom) break;    // 缩略图按垂直顺序排列，超出下界直接结束
+      if (r.bottom < top) continue;
+      if (thumb.dataset.rendered === '1' || thumb.dataset.rendering === '1') continue;
+      renderThumbnail(parseInt(thumb.dataset.pageIndex, 10), thumb);
     }
   }
 
   async function renderThumbnail(idx, thumb) {
+    thumb.dataset.rendering = '1';
     try {
       const svg = await OFD.renderPage(state.ofd, idx, { width: 200 });
       if (thumb.isConnected) {
         thumb.insertBefore(svg, thumb.firstChild);
+        thumb.dataset.rendered = '1';
       }
     } catch (e) {
       console.error('缩略图渲染失败: 第 ' + (idx + 1) + ' 页', e);
+    } finally {
+      delete thumb.dataset.rendering;
     }
   }
 
@@ -483,6 +501,10 @@
     els.outlineToggle.classList.toggle('toggled', toggleOutlineBtn);
     // signatureToggle：侧栏开且是签名视图
     els.signatureToggle.setAttribute('aria-expanded', String(open && isSign));
+    // 打开缩略图侧栏时补渲可视区缩略图（布局稳定后在下一帧执行）
+    if (open && isThumb && els.thumbnailView.children.length) {
+      requestAnimationFrame(renderVisibleThumbnails);
+    }
     els.signatureToggle.classList.toggle('toggled', open && isSign);
   }
 
@@ -1008,8 +1030,15 @@
     if (!dim) return;
     // 渲染代次：卸载/重渲染会使在途的异步渲染结果作废
     const tok = (state.renderTokens[i] = (state.renderTokens[i] || 0) + 1);
+    // 懒校正实际页尺寸（混排异形页场景；已解析的页会直接命中 ofd 内部缓存）
+    const actualDim = await OFD.getPageDimensions(ofd, i);
+    if (tok !== state.renderTokens[i]) return;
+    if (actualDim && (actualDim.width !== dim.width || actualDim.height !== dim.height)) {
+      state.pageDimensions[i] = actualDim;
+    }
+    const curDim = state.pageDimensions[i];
     // 渲染逻辑宽度：尺寸不变，仅影响 SVG 的 width 属性（保持矢量）
-    const pxW = Math.round(dim.width * PX_PER_MM);
+    const pxW = Math.round(curDim.width * PX_PER_MM);
     const svg = await OFD.renderPage(ofd, i, { width: pxW });
     if (tok !== state.renderTokens[i]) return; // 已被卸载/重渲染取代，丢弃本次结果
     if (state.pageSvgs[i]) return;             // 并发下其它路径已渲染
@@ -1497,13 +1526,11 @@
     // 缩放前记录「视口顶部锚点页 + 它滚出顶部的比例」：缩放会改容器高度，
     // 若只保留 scrollTop 数值，重排后同一数值会落到别的页上（跳转页丢失）。
     const oldTop = container.scrollTop;
-    let anchorIdx = 0, anchorOldTop = 0, anchorOldH = 0;
-    for (let i = 0; i < state.pageCount; i++) {
-      const slot = state.pageContainers[i];
-      if (!slot) continue;
-      if (slot.offsetTop <= oldTop) { anchorIdx = i; anchorOldTop = slot.offsetTop; anchorOldH = slot.offsetHeight || 1; }
-      else break;
-    }
+    const foundIdx = findLastPageAtOrBefore(oldTop);
+    const anchorIdx = foundIdx >= 0 ? foundIdx : 0;
+    const anchorSlotBefore = state.pageContainers[anchorIdx];
+    const anchorOldTop = anchorSlotBefore ? anchorSlotBefore.offsetTop : 0;
+    const anchorOldH = anchorSlotBefore ? (anchorSlotBefore.offsetHeight || 1) : 1;
     const anchorRatio = anchorOldH ? Math.max(0, Math.min(1, (oldTop - anchorOldTop) / anchorOldH)) : 0;
 
     state.scale = scale;
@@ -2075,10 +2102,12 @@
     await renderAllPages();
 
     const matches = [];
+    const pageTextEls = new Array(state.pageCount);
     for (let i = 0; i < state.pageCount; i++) {
       const svg = state.pageSvgs[i];
       if (!svg) continue;
       const textEls = svg.querySelectorAll('text');
+      pageTextEls[i] = textEls;
       // 记录 text 元素在页面中的索引而非引用：页面被懒渲染卸载后重渲染时可重建高亮
       for (let k = 0; k < textEls.length; k++) {
         const content = (textEls[k].textContent || '').toLowerCase();
@@ -2095,9 +2124,9 @@
     state.searchIndex = -1;
 
     for (const m of matches) {
-      const svg = state.pageSvgs[m.page];
-      if (!svg) continue;
-      const tEl = svg.querySelectorAll('text')[m.textIdx];
+      const textEls = pageTextEls[m.page];
+      if (!textEls) continue;
+      const tEl = textEls[m.textIdx];
       const rect = tEl ? makeHighlightRect(tEl, m.start, m.end) : null;
       if (rect && insertHighlightRect(tEl, rect)) {
         m.rect = rect;

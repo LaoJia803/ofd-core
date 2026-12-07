@@ -26,16 +26,14 @@ export function parseColorComponents(str) {
   return out;
 }
 
-// 快速解析 8-bit RGB 常见路径（避免分配中间数组），非纯整数或含 '#' 时退回通用解析
-function fastParseRgb8(str, a) {
-  const n = str.length;
-  let i = 0;
+// 快速解析 8-bit RGB 常见路径（支持直接从原字符串区间解析，避免分配中间子串与数组）
+export function fastParseRgb8Slice(str, i, n, a) {
   let c0 = 0, c1 = 0, c2 = 0;
   let count = 0;
   while (i < n) {
     while (i < n && str.charCodeAt(i) <= 32) i++;
     if (i >= n) break;
-    if (count >= 3) return null; // 超过 3 个分量走通用路径
+    if (count >= 3) return null;
     let v = 0;
     let neg = false;
     const cc0 = str.charCodeAt(i);
@@ -54,7 +52,7 @@ function fastParseRgb8(str, a) {
       } else if (cc <= 32) {
         break;
       } else {
-        return null; // 含 '#'、'.'、'e' 等字符，退回通用路径
+        return null;
       }
     }
     if (i === digitStart) return null;
@@ -67,6 +65,10 @@ function fastParseRgb8(str, a) {
   }
   if (count === 0) return null;
   return { r: c0, g: c1, b: c2, a };
+}
+
+function fastParseRgb8(str, a) {
+  return fastParseRgb8Slice(str, 0, str.length, a);
 }
 
 export function colorFromComponents(vals, cs, a) {

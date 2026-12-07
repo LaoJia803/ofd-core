@@ -1,12 +1,15 @@
 // SVG transform / tspan rotate / clip-path url() 的解析。
+import { numList } from "../core/util.js";
+
 // 解析 SVG transform 属性 → 合并矩阵 [a,b,c,d,e,f]
 // SVG 变换按书写顺序作用（左侧先作用于坐标），即最终矩阵 = 各变换的矩阵乘积
 export function parseTransform(str) {
   let m = [1, 0, 0, 1, 0, 0];
+  if (!str) return m;
   const re = /(translate|matrix|scale|rotate)\(([^)]*)\)/g;
   let mm;
-  while ((mm = re.exec(str || ''))) {
-    const args = mm[2].trim().split(/[\s,]+/).map(Number);
+  while ((mm = re.exec(str))) {
+    const args = numList(mm[2]);
     let t;
     if (mm[1] === 'translate') {
       t = [1, 0, 0, 1, args[0] || 0, args[1] || 0];
@@ -36,11 +39,13 @@ export function parseTransform(str) {
 }
 // 解析 tspan 的 rotate(ang cx cy)
 export function parseRotate(str) {
-  const m = /rotate\(\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(str || '');
+  if (!str) return null;
+  const m = /rotate\(\s*([-\d.]+)[\s,]+([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(str);
   if (!m) return null;
   return { ang: parseFloat(m[1]) * Math.PI / 180, cx: parseFloat(m[2]), cy: parseFloat(m[3]) };
 }
 export function parseClipRef(str) {
-  const m = /url\(\s*#([^)\s]+)\s*\)/.exec(str || '');
+  if (!str || str.indexOf('url(') < 0) return null;
+  const m = /url\(\s*#([^)\s]+)\s*\)/.exec(str);
   return m ? m[1] : null;
 }

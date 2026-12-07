@@ -1,6 +1,7 @@
 import { asn1TimeToMs, oidName } from "../core/asn1.js";
 import { parseOFD } from "../core/document.js";
 import { ensureImageDataUrlSync } from "../core/image.js";
+import { ensureSignatureDetails } from "../core/signature.js";
 import { readZip } from "../core/zip.js";
 import {
   builtinFontStack,
@@ -258,6 +259,7 @@ export async function getSignatures(ofd) {
   }
   return Promise.all(
     sigs.map(async (s, i) => {
+      await ensureSignatureDetails(s);
       const pageNums = [];
       for (const ref of s.pages) {
         const idx = pageIndex.get(ref);

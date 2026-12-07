@@ -39,7 +39,6 @@ export function emitText(st, ctx, glyphArr) {
   const { fonts, fontCmap, nextId } = ctx;
   const { ctm } = gs;
   const { tm, fontName, fontSize } = ts;
-  const M = matMul(ctm, tm); // 文本空间(em) → 设备(pt, y-up)
   //
   // 两种 PDF 写法都要支持（这决定 Size 与边界盒怎么算）：
   //  a) 常规 PDF：Tm 是单位阵，setFont 的 size 就是磅值（学术论文类样本，size=9.6）

@@ -1,7 +1,7 @@
 import { decodeEntities, parseXml } from "./parser.js";
 import { parseRes } from "./res.js";
 import { readEntryTextSync, readZip } from "./zip.js";
-import { parseColor, resolveColorValues } from "../shared/color.js";
+import { fastParseRgb8Slice, parseColor, resolveColorValues } from "../shared/color.js";
 import { resolvePath } from "../shared/path.js";
 import {
   attr,
@@ -9,7 +9,9 @@ import {
   children,
   num,
   parseBox,
+  parseBoxSlice,
   parseMatrix,
+  parseMatrixSlice,
   stripNs,
   text,
 } from "../shared/xml.js";
@@ -385,6 +387,26 @@ function parseImageObject(el, ctx) {
 
 // ==================== 单遍直出式页面 / 复合图元解析 ====================
 // 从已定位到标签名之后的下标 ti 开始扫描属性；返回正整数 end 表示非自闭合，负整数 -end 表示自闭合，零堆对象分配。
+function decodeSlice(str, vs, ve) {
+  const raw = str.slice(vs, ve);
+  return raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+}
+
+function parseBoolSlice(str, vs, ve, dflt) {
+  const len = ve - vs;
+  if (len <= 0) return dflt;
+  if (len === 1) return str.charCodeAt(vs) === 49; // '1'
+  if (len === 4) return str.startsWith("true", vs);
+  return false;
+}
+
+function parseNumSlice(str, vs, ve, dflt) {
+  if (ve <= vs) return dflt;
+  const n = parseFloat(str.slice(vs, ve));
+  return isFinite(n) ? n : dflt;
+}
+
+// 通用属性扫描（跳过属性或走回调）
 function scanAttrs(str, i, n, onAttr) {
   let selfClosing = false;
   while (i < n) {
@@ -420,13 +442,14 @@ function scanAttrs(str, i, n, onAttr) {
         break;
       i++;
     }
-    const an = str.slice(anStart, i);
+    const anEnd = i;
     while (i < n) {
       cc = str.charCodeAt(i);
       if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
       i++;
     }
-    let val = "";
+    let vs = i,
+      ve = i;
     if (i < n && str.charCodeAt(i) === 61) {
       i++;
       while (i < n) {
@@ -439,27 +462,356 @@ function scanAttrs(str, i, n, onAttr) {
         if (cc === 34 || cc === 39) {
           const q = cc === 34 ? '"' : "'";
           const qe = str.indexOf(q, i + 1);
-          const raw = str.slice(i + 1, qe < 0 ? n : qe);
-          val = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+          vs = i + 1;
+          ve = qe < 0 ? n : qe;
           i = qe < 0 ? n : qe + 1;
         } else {
-          const vs = i;
+          vs = i;
           while (i < n) {
             cc = str.charCodeAt(i);
             if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
               break;
             i++;
           }
-          const raw = str.slice(vs, i);
-          val = raw.indexOf("&") >= 0 ? decodeEntities(raw) : raw;
+          ve = i;
         }
       }
-    } else if (!an) {
+    } else if (anEnd === anStart) {
       continue;
     }
-    if (onAttr) onAttr(an, val);
+    if (onAttr) onAttr(str.slice(anStart, anEnd), decodeSlice(str, vs, ve));
   }
   return selfClosing ? -i : i;
+}
+
+// 高频标签专用零切片属性扫描：免切属性名字符串、免闭包分发、Boundary/CTM/Bool 直接区间解析
+function scanTextCodeAttrs(str, i, n, tc) {
+  let selfClosing = false;
+  while (i < n) {
+    let cc = str.charCodeAt(i);
+    while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+      if (++i >= n) break;
+      cc = str.charCodeAt(i);
+    }
+    if (i >= n) break;
+    if (cc === 62) { i++; break; }
+    if (cc === 47) {
+      selfClosing = true;
+      i++;
+      if (i < n && str.charCodeAt(i) === 62) i++;
+      break;
+    }
+    const anStart = i;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+      i++;
+    }
+    const anLen = i - anStart;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+      i++;
+    }
+    let vs = i, ve = i;
+    if (i < n && str.charCodeAt(i) === 61) {
+      i++;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      if (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 34 || cc === 39) {
+          const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+          vs = i + 1;
+          ve = qe < 0 ? n : qe;
+          i = qe < 0 ? n : qe + 1;
+        } else {
+          vs = i;
+          while (i < n) {
+            cc = str.charCodeAt(i);
+            if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+            i++;
+          }
+          ve = i;
+        }
+      }
+    } else if (!anLen) {
+      continue;
+    }
+    const c0 = str.charCodeAt(anStart);
+    if (anLen === 1) {
+      if (c0 === 88) tc.x = parseNumSlice(str, vs, ve, 0);
+      else if (c0 === 89) tc.y = parseNumSlice(str, vs, ve, 0);
+    } else if (anLen === 6 && c0 === 68) {
+      if (str.startsWith("DeltaX", anStart)) tc.deltaX = decodeSlice(str, vs, ve);
+      else if (str.startsWith("DeltaY", anStart)) tc.deltaY = decodeSlice(str, vs, ve);
+    }
+  }
+  return selfClosing ? -i : i;
+}
+
+function scanTextObjAttrs(str, i, n, obj) {
+  let selfClosing = false;
+  while (i < n) {
+    let cc = str.charCodeAt(i);
+    while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+      if (++i >= n) break;
+      cc = str.charCodeAt(i);
+    }
+    if (i >= n) break;
+    if (cc === 62) { i++; break; }
+    if (cc === 47) {
+      selfClosing = true;
+      i++;
+      if (i < n && str.charCodeAt(i) === 62) i++;
+      break;
+    }
+    const anStart = i;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+      i++;
+    }
+    const anLen = i - anStart;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+      i++;
+    }
+    let vs = i, ve = i;
+    if (i < n && str.charCodeAt(i) === 61) {
+      i++;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      if (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 34 || cc === 39) {
+          const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+          vs = i + 1;
+          ve = qe < 0 ? n : qe;
+          i = qe < 0 ? n : qe + 1;
+        } else {
+          vs = i;
+          while (i < n) {
+            cc = str.charCodeAt(i);
+            if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+            i++;
+          }
+          ve = i;
+        }
+      }
+    } else if (!anLen) {
+      continue;
+    }
+    const c0 = str.charCodeAt(anStart);
+    if (anLen === 2 && c0 === 73 && str.charCodeAt(anStart + 1) === 68) {
+      obj.id = decodeSlice(str, vs, ve);
+    } else if (anLen === 8 && c0 === 66 && str.startsWith("Boundary", anStart)) {
+      obj.boundary = ve > vs ? parseBoxSlice(str, vs, ve) : { x: 0, y: 0, w: 0, h: 0 };
+    } else if (anLen === 3 && c0 === 67 && str.startsWith("CTM", anStart)) {
+      obj.ctm = ve > vs ? parseMatrixSlice(str, vs, ve) : null;
+    } else if (anLen === 4) {
+      if (c0 === 70) {
+        if (str.startsWith("Font", anStart)) obj.fontId = decodeSlice(str, vs, ve);
+        else if (str.startsWith("Fill", anStart)) obj.fill = parseBoolSlice(str, vs, ve, true);
+      } else if (c0 === 83 && str.startsWith("Size", anStart)) {
+        obj.size = parseNumSlice(str, vs, ve, null);
+      }
+    } else if (anLen === 6) {
+      if (c0 === 87 && str.startsWith("Weight", anStart)) obj.weight = parseNumSlice(str, vs, ve, 400);
+      else if (c0 === 72 && str.startsWith("HScale", anStart)) obj.hScale = parseNumSlice(str, vs, ve, 1);
+      else if (c0 === 73 && str.startsWith("Italic", anStart)) obj.italic = parseBoolSlice(str, vs, ve, false);
+      else if (c0 === 83 && str.startsWith("Stroke", anStart)) obj.stroke = parseBoolSlice(str, vs, ve, false);
+    } else if (anLen === 9) {
+      if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
+        const dp = decodeSlice(str, vs, ve);
+        if (dp) obj.drawParam = dp;
+      } else if (c0 === 76 && str.startsWith("LineWidth", anStart)) {
+        obj.lineWidth = parseNumSlice(str, vs, ve, null);
+      }
+    } else if (anLen === 13) {
+      if (c0 === 82 && str.startsWith("ReadDirection", anStart)) obj.readDirection = parseNumSlice(str, vs, ve, 0);
+      else if (c0 === 67 && str.startsWith("CharDirection", anStart)) obj.charDirection = parseNumSlice(str, vs, ve, 0);
+    }
+  }
+  return selfClosing ? -i : i;
+}
+
+function scanPathObjAttrs(str, i, n, obj) {
+  let selfClosing = false;
+  while (i < n) {
+    let cc = str.charCodeAt(i);
+    while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+      if (++i >= n) break;
+      cc = str.charCodeAt(i);
+    }
+    if (i >= n) break;
+    if (cc === 62) { i++; break; }
+    if (cc === 47) {
+      selfClosing = true;
+      i++;
+      if (i < n && str.charCodeAt(i) === 62) i++;
+      break;
+    }
+    const anStart = i;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+      i++;
+    }
+    const anLen = i - anStart;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+      i++;
+    }
+    let vs = i, ve = i;
+    if (i < n && str.charCodeAt(i) === 61) {
+      i++;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      if (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 34 || cc === 39) {
+          const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+          vs = i + 1;
+          ve = qe < 0 ? n : qe;
+          i = qe < 0 ? n : qe + 1;
+        } else {
+          vs = i;
+          while (i < n) {
+            cc = str.charCodeAt(i);
+            if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+            i++;
+          }
+          ve = i;
+        }
+      }
+    } else if (!anLen) {
+      continue;
+    }
+    const c0 = str.charCodeAt(anStart);
+    if (anLen === 2 && c0 === 73 && str.charCodeAt(anStart + 1) === 68) {
+      obj.id = decodeSlice(str, vs, ve);
+    } else if (anLen === 8 && c0 === 66 && str.startsWith("Boundary", anStart)) {
+      obj.boundary = ve > vs ? parseBoxSlice(str, vs, ve) : { x: 0, y: 0, w: 0, h: 0 };
+    } else if (anLen === 3 && c0 === 67 && str.startsWith("CTM", anStart)) {
+      obj.ctm = ve > vs ? parseMatrixSlice(str, vs, ve) : null;
+    } else if (anLen === 4) {
+      if (c0 === 70 && str.startsWith("Fill", anStart)) obj.fill = parseBoolSlice(str, vs, ve, false);
+      else if (c0 === 82 && str.startsWith("Rule", anStart)) obj.rule = decodeSlice(str, vs, ve);
+    } else if (anLen === 6 && c0 === 83 && str.startsWith("Stroke", anStart)) {
+      obj.stroke = parseBoolSlice(str, vs, ve, true);
+    } else if (anLen === 9) {
+      if (c0 === 76 && str.startsWith("LineWidth", anStart)) obj.lineWidth = parseNumSlice(str, vs, ve, null);
+      else if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
+        const dp = decodeSlice(str, vs, ve);
+        if (dp) obj.drawParam = dp;
+      }
+    } else if (anLen === 11 && c0 === 68 && str.startsWith("DashPattern", anStart)) {
+      obj.dash = decodeSlice(str, vs, ve) || null;
+    }
+  }
+  return selfClosing ? -i : i;
+}
+
+// 复用颜色扫描输出槽位，避免每次 <FillColor>/<StrokeColor> 创建临时对象
+const _colorSlot = { vs: -1, ve: -1, alpha: null, cs: null, idx: null };
+function scanColorAttrs(str, i, n) {
+  _colorSlot.vs = -1;
+  _colorSlot.ve = -1;
+  _colorSlot.alpha = null;
+  _colorSlot.cs = null;
+  _colorSlot.idx = null;
+  let selfClosing = false;
+  while (i < n) {
+    let cc = str.charCodeAt(i);
+    while (cc === 32 || cc === 9 || cc === 10 || cc === 13) {
+      if (++i >= n) break;
+      cc = str.charCodeAt(i);
+    }
+    if (i >= n) break;
+    if (cc === 62) { i++; break; }
+    if (cc === 47) {
+      selfClosing = true;
+      i++;
+      if (i < n && str.charCodeAt(i) === 62) i++;
+      break;
+    }
+    const anStart = i;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc === 61 || cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+      i++;
+    }
+    const anLen = i - anStart;
+    while (i < n) {
+      cc = str.charCodeAt(i);
+      if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+      i++;
+    }
+    let vs = i, ve = i;
+    if (i < n && str.charCodeAt(i) === 61) {
+      i++;
+      while (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc !== 32 && cc !== 9 && cc !== 10 && cc !== 13) break;
+        i++;
+      }
+      if (i < n) {
+        cc = str.charCodeAt(i);
+        if (cc === 34 || cc === 39) {
+          const qe = str.indexOf(cc === 34 ? '"' : "'", i + 1);
+          vs = i + 1;
+          ve = qe < 0 ? n : qe;
+          i = qe < 0 ? n : qe + 1;
+        } else {
+          vs = i;
+          while (i < n) {
+            cc = str.charCodeAt(i);
+            if (cc === 62 || cc === 32 || cc === 9 || cc === 10 || cc === 13) break;
+            i++;
+          }
+          ve = i;
+        }
+      }
+    } else if (!anLen) {
+      continue;
+    }
+    const c0 = str.charCodeAt(anStart);
+    if (anLen === 5) {
+      if (c0 === 86 && str.startsWith("Value", anStart)) { _colorSlot.vs = vs; _colorSlot.ve = ve; }
+      else if (c0 === 65 && str.startsWith("Alpha", anStart)) _colorSlot.alpha = decodeSlice(str, vs, ve);
+      else if (c0 === 73 && str.startsWith("Index", anStart)) _colorSlot.idx = decodeSlice(str, vs, ve);
+    } else if (anLen === 10 && c0 === 67 && str.startsWith("ColorSpace", anStart)) {
+      _colorSlot.cs = decodeSlice(str, vs, ve);
+    }
+  }
+  return selfClosing ? -i : i;
+}
+
+function resolveScannedColor(str, ctx) {
+  const vs = _colorSlot.vs, ve = _colorSlot.ve;
+  const alpha = _colorSlot.alpha, csId = _colorSlot.cs, idx = _colorSlot.idx;
+  if (vs >= 0 && ve > vs && alpha === null && idx === null) {
+    const cid = csId || ctx.defaultCs || "";
+    const cs = ctx.res && ctx.res.colorSpaces && cid != null ? ctx.res.colorSpaces[cid] : null;
+    if (!cs || (((cs.type || "RGB").toUpperCase() === "RGB") && (!(cs.bits > 0) || +cs.bits === 8))) {
+      const fast = fastParseRgb8Slice(str, vs, ve, 1);
+      if (fast) return fast;
+    }
+  }
+  const val = vs >= 0 ? decodeSlice(str, vs, ve) : null;
+  return resolveColorValues(val, alpha, csId, idx, ctx.res, ctx.defaultCs);
 }
 
 function parseDirectXml(str, pagePath, ctx, isUnit) {
@@ -648,19 +1000,26 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
       let e = gt < 0 ? n : gt;
       while (s < e && str.charCodeAt(s) <= 32) s++;
       while (e > s && str.charCodeAt(e - 1) <= 32) e--;
-      const name = str.slice(s, e);
       const depth = tagStack.length;
       const top = tagStack[depth - 1];
-      if (depth > 0 && name && top !== name && stripNs(top) !== stripNs(name)) {
-        throw new Error(
-          "XML 解析错误: 标签不匹配 <" +
-            top +
-            "> 与 </" +
-            name +
-            ">（位置 " +
-            lt +
-            "）",
-        );
+      const nameLen = e - s;
+      if (
+        depth > 0 &&
+        nameLen > 0 &&
+        !(top.length === nameLen && str.startsWith(top, s))
+      ) {
+        const name = str.slice(s, e);
+        if (stripNs(top) !== stripNs(name)) {
+          throw new Error(
+            "XML 解析错误: 标签不匹配 <" +
+              top +
+              "> 与 </" +
+              name +
+              ">（位置 " +
+              lt +
+              "）",
+          );
+        }
       }
 
       if (miniStack) {
@@ -751,17 +1110,19 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
       continue;
     }
 
-    // 单次扫描标签名
+    // 单次扫描标签名与命名空间冒号，避免在热路径切出 rawTag/tag 字符串
     let ti = lt + 1;
+    let colon = -1;
     while (ti < n) {
       const cc = str.charCodeAt(ti);
       if (cc === 62 || cc === 47 || cc === 32 || cc === 9 || cc === 10 || cc === 13)
         break;
+      if (cc === 58 && colon < 0) colon = ti;
       ti++;
     }
-    const rawTag = str.slice(lt + 1, ti);
 
     if (miniStack) {
+      const rawTag = str.slice(lt + 1, ti);
       curMiniAttrs = {};
       const resEnd = scanAttrs(str, ti, n, onMiniAttr);
       const selfClosing = resEnd < 0;
@@ -791,76 +1152,128 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
           ? parseBox(tmpBound)
           : { x: 0, y: 0, w: parseNumAttr(tmpW, 0), h: parseNumAttr(tmpH, 0) };
         rootFound = true;
-        if (resEnd > 0) tagStack.push(rawTag);
+        if (resEnd > 0) tagStack.push(str.slice(lt + 1, ti));
         i = resEnd < 0 ? -resEnd : resEnd;
       } else {
         const resEnd = scanAttrs(str, ti, n, null);
         rootFound = true;
-        if (resEnd > 0) tagStack.push(rawTag);
+        if (resEnd > 0) tagStack.push(str.slice(lt + 1, ti));
         i = resEnd < 0 ? -resEnd : resEnd;
       }
       continue;
     }
 
-    const colon = rawTag.indexOf(":");
-    const tag = colon >= 0 ? rawTag.slice(colon + 1) : rawTag;
+    const tagStart = colon >= 0 ? colon + 1 : lt + 1;
+    const tagLen = ti - tagStart;
+    const tagC0 = str.charCodeAt(tagStart);
 
-    if (depth === 1) {
-      if (!isUnit && tag === "Template") {
-        tmpTplId = null;
-        tmpZOrder = null;
-        const resEnd = scanAttrs(str, ti, n, onTplAttr);
-        templates.push({
-          templateId: tmpTplId,
-          zOrder: tmpZOrder || "Background",
-        });
-        if (resEnd > 0) tagStack.push(rawTag);
-        i = resEnd < 0 ? -resEnd : resEnd;
-      } else {
-        const resEnd = scanAttrs(str, ti, n, null);
+    // 高频子节点快路径（TextCode / AbbreviatedData / FillColor / StrokeColor / CGTransform / Clips）
+    if (curObj && depth === objDepth) {
+      if (objKind === 2 && tagLen === 8 && tagC0 === 84 && str.startsWith("TextCode", tagStart)) {
+        const tc = {
+          x: 0,
+          y: 0,
+          deltaX: null,
+          deltaY: null,
+          text: "",
+          codeStart: curCodeOffset,
+        };
+        const resEnd = scanTextCodeAttrs(str, ti, n, tc);
+        curObj.textCodes.push(tc);
         if (resEnd > 0) {
-          tagStack.push(rawTag);
-          if (!isUnit && tag === "Area" && !seenArea) {
-            seenArea = true;
-            inArea = true;
-          } else if (tag === "Content" && (isUnit || !seenContent)) {
-            seenContent = true;
-            inContent = true;
-            if (isUnit) directObjs = null;
-          }
-        }
-        i = resEnd < 0 ? -resEnd : resEnd;
-      }
-      continue;
-    }
-
-    if (depth === 2) {
-      if (inContent && tag === "Layer") {
-        tmpDp = null;
-        const resEnd = scanAttrs(str, ti, n, onLayerAttr);
-        const layer = { drawParam: tmpDp || undefined, objects: [] };
-        layers.push(layer);
-        if (resEnd > 0) {
-          tagStack.push(rawTag);
-          curLayer = layer;
-        }
-        i = resEnd < 0 ? -resEnd : resEnd;
-        continue;
-      }
-      if (!isUnit && inArea && tag === "PhysicalBox" && !seenPhysBox) {
-        seenPhysBox = true;
-        const resEnd = scanAttrs(str, ti, n, null);
-        if (resEnd < 0) {
-          pageBox = parseBox("");
-        } else {
-          tagStack.push(rawTag);
-          collectingDepth = 3;
-          collectingTarget = 1;
+          tagStack.push(str.slice(lt + 1, ti));
+          curTextCode = tc;
+          collectingDepth = depth + 1;
+          collectingTarget = 3;
           textBuf = "";
         }
         i = resEnd < 0 ? -resEnd : resEnd;
         continue;
       }
+      if (objKind === 1 && tagLen === 15 && tagC0 === 65 && !seenAbbr && str.startsWith("AbbreviatedData", tagStart)) {
+        seenAbbr = true;
+        const resEnd = scanAttrs(str, ti, n, null);
+        if (resEnd > 0) {
+          tagStack.push(str.slice(lt + 1, ti));
+          collectingDepth = depth + 1;
+          collectingTarget = 2;
+          textBuf = "";
+        }
+        i = resEnd < 0 ? -resEnd : resEnd;
+        continue;
+      }
+      if ((objKind === 1 || objKind === 2) && tagLen === 9 && tagC0 === 70 && !seenFill && str.startsWith("FillColor", tagStart)) {
+        seenFill = true;
+        const resEnd = scanColorAttrs(str, ti, n);
+        if (resEnd < 0) {
+          curObj.fillColor = resolveScannedColor(str, ctx);
+        } else {
+          const rawTag = str.slice(lt + 1, ti);
+          const attrs = {};
+          if (_colorSlot.vs >= 0) attrs.Value = decodeSlice(str, _colorSlot.vs, _colorSlot.ve);
+          if (_colorSlot.alpha !== null) attrs.Alpha = _colorSlot.alpha;
+          if (_colorSlot.cs !== null) attrs.ColorSpace = _colorSlot.cs;
+          if (_colorSlot.idx !== null) attrs.Index = _colorSlot.idx;
+          miniRoot = { tag: rawTag, attrs, children: [], text: "" };
+          miniStack = [miniRoot];
+          miniKind = 1;
+          tagStack.push(rawTag);
+        }
+        i = resEnd < 0 ? -resEnd : resEnd;
+        continue;
+      }
+      if ((objKind === 1 || objKind === 2) && tagLen === 11 && tagC0 === 83 && !seenStroke && str.startsWith("StrokeColor", tagStart)) {
+        seenStroke = true;
+        const resEnd = scanColorAttrs(str, ti, n);
+        if (resEnd < 0) {
+          curObj.strokeColor = resolveScannedColor(str, ctx);
+        } else {
+          const rawTag = str.slice(lt + 1, ti);
+          const attrs = {};
+          if (_colorSlot.vs >= 0) attrs.Value = decodeSlice(str, _colorSlot.vs, _colorSlot.ve);
+          if (_colorSlot.alpha !== null) attrs.Alpha = _colorSlot.alpha;
+          if (_colorSlot.cs !== null) attrs.ColorSpace = _colorSlot.cs;
+          if (_colorSlot.idx !== null) attrs.Index = _colorSlot.idx;
+          miniRoot = { tag: rawTag, attrs, children: [], text: "" };
+          miniStack = [miniRoot];
+          miniKind = 2;
+          tagStack.push(rawTag);
+        }
+        i = resEnd < 0 ? -resEnd : resEnd;
+        continue;
+      }
+      if (objKind === 2 && tagLen === 11 && tagC0 === 67 && str.startsWith("CGTransform", tagStart)) {
+        tmpX = null;
+        tmpY = null;
+        const resEnd = scanAttrs(str, ti, n, onCgAttr);
+        if (resEnd > 0) {
+          tagStack.push(str.slice(lt + 1, ti));
+          curCgPos = +(tmpX != null ? tmpX : null);
+          curCgCount = +(tmpY != null ? tmpY : null);
+          inCg = true;
+          seenGlyphs = false;
+        }
+        i = resEnd < 0 ? -resEnd : resEnd;
+        continue;
+      }
+      if (tagLen === 5 && tagC0 === 67 && !seenClips && str.startsWith("Clips", tagStart)) {
+        seenClips = true;
+        curMiniAttrs = {};
+        const resEnd = scanAttrs(str, ti, n, onMiniAttr);
+        if (resEnd > 0) {
+          const rawTag = str.slice(lt + 1, ti);
+          miniRoot = { tag: rawTag, attrs: curMiniAttrs, children: [], text: "" };
+          miniStack = [miniRoot];
+          miniKind = 3;
+          tagStack.push(rawTag);
+        }
+        i = resEnd < 0 ? -resEnd : resEnd;
+        continue;
+      }
+      const resEnd = scanAttrs(str, ti, n, null);
+      if (resEnd > 0) tagStack.push(str.slice(lt + 1, ti));
+      i = resEnd < 0 ? -resEnd : resEnd;
+      continue;
     }
 
     // 图元解析（Page 在 Layer 下 depth===3；Unit 可在 Layer 下 depth===3 或直接在 Content 下 depth===2）
@@ -870,48 +1283,35 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         : directObjs || (directObjs = []);
       const layerDp = curLayer ? curLayer.drawParam : undefined;
 
-      if (tag === "TextObject") {
-        tmpId = null;
-        tmpBound = null;
-        tmpCtm = null;
-        tmpFont = null;
-        tmpSize = null;
-        tmpRd = null;
-        tmpCd = null;
-        tmpHs = null;
-        tmpLw = null;
-        tmpWt = null;
-        tmpIt = null;
-        tmpStroke = null;
-        tmpFill = null;
-        tmpDp = null;
-        const resEnd = scanAttrs(str, ti, n, onTextAttr);
-        const selfClosing = resEnd < 0;
+      if (tagLen === 10 && tagC0 === 84 && str.startsWith("TextObject", tagStart)) {
         const obj = {
           type: "text",
-          id: tmpId,
-          boundary: parseBox(tmpBound),
-          ctm: parseMatrix(tmpCtm),
-          fontId: tmpFont,
-          size: parseNumAttr(tmpSize, null),
-          readDirection: parseNumAttr(tmpRd, 0),
-          charDirection: parseNumAttr(tmpCd, 0),
-          hScale: parseNumAttr(tmpHs, 1),
-          lineWidth: parseNumAttr(tmpLw, null),
-          weight: parseNumAttr(tmpWt, 400),
-          italic: parseBoolAttr(tmpIt, false),
-          stroke: parseBoolAttr(tmpStroke, false),
-          fill: parseBoolAttr(tmpFill, true),
-          fillColor: selfClosing ? { r: 0, g: 0, b: 0, a: 1 } : null,
+          id: null,
+          boundary: { x: 0, y: 0, w: 0, h: 0 },
+          ctm: null,
+          fontId: null,
+          size: null,
+          readDirection: 0,
+          charDirection: 0,
+          hScale: 1,
+          lineWidth: null,
+          weight: 400,
+          italic: false,
+          stroke: false,
+          fill: true,
+          fillColor: null,
           strokeColor: null,
           textCodes: [],
           glyphMap: null,
-          drawParam: tmpDp || layerDp,
+          drawParam: layerDp,
           clips: null,
         };
+        const resEnd = scanTextObjAttrs(str, ti, n, obj);
+        const selfClosing = resEnd < 0;
+        if (selfClosing) obj.fillColor = { r: 0, g: 0, b: 0, a: 1 };
         targetArr.push(obj);
         if (!selfClosing) {
-          tagStack.push(rawTag);
+          tagStack.push(str.slice(lt + 1, ti));
           curObj = obj;
           objKind = 2;
           objDepth = depth + 1;
@@ -924,39 +1324,30 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         i = selfClosing ? -resEnd : resEnd;
         continue;
       }
-      if (tag === "PathObject") {
-        tmpId = null;
-        tmpBound = null;
-        tmpCtm = null;
-        tmpLw = null;
-        tmpDash = null;
-        tmpStroke = null;
-        tmpFill = null;
-        tmpRule = null;
-        tmpDp = null;
-        const resEnd = scanAttrs(str, ti, n, onPathAttr);
-        const selfClosing = resEnd < 0;
+      if (tagLen === 10 && tagC0 === 80 && str.startsWith("PathObject", tagStart)) {
         const obj = {
           type: "path",
-          id: tmpId,
-          boundary: parseBox(tmpBound),
-          ctm: parseMatrix(tmpCtm),
-          lineWidth: parseNumAttr(tmpLw, null),
-          dash: tmpDash || null,
-          stroke: parseBoolAttr(tmpStroke, true),
-          fill: parseBoolAttr(tmpFill, false),
+          id: null,
+          boundary: { x: 0, y: 0, w: 0, h: 0 },
+          ctm: null,
+          lineWidth: null,
+          dash: null,
+          stroke: true,
+          fill: false,
           fillColor: null,
           fillGradient: null,
           strokeColor: null,
           strokeGradient: null,
           abbreviatedData: "",
-          rule: tmpRule,
-          drawParam: tmpDp || layerDp,
+          rule: null,
+          drawParam: layerDp,
           clips: null,
         };
+        const resEnd = scanPathObjAttrs(str, ti, n, obj);
+        const selfClosing = resEnd < 0;
         targetArr.push(obj);
         if (!selfClosing) {
-          tagStack.push(rawTag);
+          tagStack.push(str.slice(lt + 1, ti));
           curObj = obj;
           objKind = 1;
           objDepth = depth + 1;
@@ -968,7 +1359,7 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         i = selfClosing ? -resEnd : resEnd;
         continue;
       }
-      if (tag === "ImageObject") {
+      if (tagLen === 11 && tagC0 === 73 && str.startsWith("ImageObject", tagStart)) {
         tmpBound = null;
         tmpCtm = null;
         tmpResId = null;
@@ -983,7 +1374,7 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         };
         targetArr.push(obj);
         if (!selfClosing) {
-          tagStack.push(rawTag);
+          tagStack.push(str.slice(lt + 1, ti));
           curObj = obj;
           objKind = 3;
           objDepth = depth + 1;
@@ -992,7 +1383,7 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         i = selfClosing ? -resEnd : resEnd;
         continue;
       }
-      if (tag === "CompositeObject") {
+      if (tagLen === 15 && tagC0 === 67 && str.startsWith("CompositeObject", tagStart)) {
         tmpResId = null;
         tmpCtm = null;
         tmpBound = null;
@@ -1009,7 +1400,7 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         };
         targetArr.push(obj);
         if (!selfClosing) {
-          tagStack.push(rawTag);
+          tagStack.push(str.slice(lt + 1, ti));
           curObj = obj;
           objKind = 4;
           objDepth = depth + 1;
@@ -1020,138 +1411,69 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
       }
     }
 
-    if (curObj && depth === objDepth) {
-      if (objKind === 2 && tag === "TextCode") {
-        tmpX = null;
-        tmpY = null;
-        tmpDx = null;
-        tmpDy = null;
-        const resEnd = scanAttrs(str, ti, n, onTcAttr);
-        const tc = {
-          x: parseNumAttr(tmpX, 0),
-          y: parseNumAttr(tmpY, 0),
-          deltaX: tmpDx,
-          deltaY: tmpDy,
-          text: "",
-          codeStart: curCodeOffset,
-        };
-        curObj.textCodes.push(tc);
-        if (resEnd > 0) {
-          tagStack.push(rawTag);
-          curTextCode = tc;
-          collectingDepth = depth + 1;
-          collectingTarget = 3;
-          textBuf = "";
-        }
+    if (depth === 1) {
+      if (!isUnit && tagLen === 8 && tagC0 === 84 && str.startsWith("Template", tagStart)) {
+        tmpTplId = null;
+        tmpZOrder = null;
+        const resEnd = scanAttrs(str, ti, n, onTplAttr);
+        templates.push({
+          templateId: tmpTplId,
+          zOrder: tmpZOrder || "Background",
+        });
+        if (resEnd > 0) tagStack.push(str.slice(lt + 1, ti));
         i = resEnd < 0 ? -resEnd : resEnd;
-        continue;
-      }
-      if (objKind === 1 && tag === "AbbreviatedData" && !seenAbbr) {
-        seenAbbr = true;
+      } else {
         const resEnd = scanAttrs(str, ti, n, null);
         if (resEnd > 0) {
-          tagStack.push(rawTag);
-          collectingDepth = depth + 1;
-          collectingTarget = 2;
+          tagStack.push(str.slice(lt + 1, ti));
+          if (!isUnit && tagLen === 4 && tagC0 === 65 && !seenArea && str.startsWith("Area", tagStart)) {
+            seenArea = true;
+            inArea = true;
+          } else if (tagLen === 7 && tagC0 === 67 && (isUnit || !seenContent) && str.startsWith("Content", tagStart)) {
+            seenContent = true;
+            inContent = true;
+            if (isUnit) directObjs = null;
+          }
+        }
+        i = resEnd < 0 ? -resEnd : resEnd;
+      }
+      continue;
+    }
+
+    if (depth === 2) {
+      if (inContent && tagLen === 5 && tagC0 === 76 && str.startsWith("Layer", tagStart)) {
+        tmpDp = null;
+        const resEnd = scanAttrs(str, ti, n, onLayerAttr);
+        const layer = { drawParam: tmpDp || undefined, objects: [] };
+        layers.push(layer);
+        if (resEnd > 0) {
+          tagStack.push(str.slice(lt + 1, ti));
+          curLayer = layer;
+        }
+        i = resEnd < 0 ? -resEnd : resEnd;
+        continue;
+      }
+      if (!isUnit && inArea && tagLen === 11 && tagC0 === 80 && !seenPhysBox && str.startsWith("PhysicalBox", tagStart)) {
+        seenPhysBox = true;
+        const resEnd = scanAttrs(str, ti, n, null);
+        if (resEnd < 0) {
+          pageBox = parseBox("");
+        } else {
+          tagStack.push(str.slice(lt + 1, ti));
+          collectingDepth = 3;
+          collectingTarget = 1;
           textBuf = "";
-        }
-        i = resEnd < 0 ? -resEnd : resEnd;
-        continue;
-      }
-      if ((objKind === 1 || objKind === 2) && tag === "FillColor" && !seenFill) {
-        seenFill = true;
-        cVal = null;
-        cAlpha = null;
-        cCs = null;
-        cIdx = null;
-        const resEnd = scanAttrs(str, ti, n, onColorAttr);
-        if (resEnd < 0) {
-          curObj.fillColor = resolveColorValues(
-            cVal,
-            cAlpha,
-            cCs,
-            cIdx,
-            ctx.res,
-            ctx.defaultCs,
-          );
-        } else {
-          const attrs = {};
-          if (cVal !== null) attrs.Value = cVal;
-          if (cAlpha !== null) attrs.Alpha = cAlpha;
-          if (cCs !== null) attrs.ColorSpace = cCs;
-          if (cIdx !== null) attrs.Index = cIdx;
-          miniRoot = { tag: rawTag, attrs, children: [], text: "" };
-          miniStack = [miniRoot];
-          miniKind = 1;
-          tagStack.push(rawTag);
-        }
-        i = resEnd < 0 ? -resEnd : resEnd;
-        continue;
-      }
-      if ((objKind === 1 || objKind === 2) && tag === "StrokeColor" && !seenStroke) {
-        seenStroke = true;
-        cVal = null;
-        cAlpha = null;
-        cCs = null;
-        cIdx = null;
-        const resEnd = scanAttrs(str, ti, n, onColorAttr);
-        if (resEnd < 0) {
-          curObj.strokeColor = resolveColorValues(
-            cVal,
-            cAlpha,
-            cCs,
-            cIdx,
-            ctx.res,
-            ctx.defaultCs,
-          );
-        } else {
-          const attrs = {};
-          if (cVal !== null) attrs.Value = cVal;
-          if (cAlpha !== null) attrs.Alpha = cAlpha;
-          if (cCs !== null) attrs.ColorSpace = cCs;
-          if (cIdx !== null) attrs.Index = cIdx;
-          miniRoot = { tag: rawTag, attrs, children: [], text: "" };
-          miniStack = [miniRoot];
-          miniKind = 2;
-          tagStack.push(rawTag);
-        }
-        i = resEnd < 0 ? -resEnd : resEnd;
-        continue;
-      }
-      if (objKind === 2 && tag === "CGTransform") {
-        tmpX = null;
-        tmpY = null;
-        const resEnd = scanAttrs(str, ti, n, onCgAttr);
-        if (resEnd > 0) {
-          tagStack.push(rawTag);
-          curCgPos = +(tmpX != null ? tmpX : null);
-          curCgCount = +(tmpY != null ? tmpY : null);
-          inCg = true;
-          seenGlyphs = false;
-        }
-        i = resEnd < 0 ? -resEnd : resEnd;
-        continue;
-      }
-      if (tag === "Clips" && !seenClips) {
-        seenClips = true;
-        curMiniAttrs = {};
-        const resEnd = scanAttrs(str, ti, n, onMiniAttr);
-        if (resEnd > 0) {
-          miniRoot = { tag: rawTag, attrs: curMiniAttrs, children: [], text: "" };
-          miniStack = [miniRoot];
-          miniKind = 3;
-          tagStack.push(rawTag);
         }
         i = resEnd < 0 ? -resEnd : resEnd;
         continue;
       }
     }
 
-    if (curObj && depth === objDepth + 1 && inCg && tag === "Glyphs" && !seenGlyphs) {
+    if (curObj && depth === objDepth + 1 && inCg && tagLen === 6 && tagC0 === 71 && !seenGlyphs && str.startsWith("Glyphs", tagStart)) {
       seenGlyphs = true;
       const resEnd = scanAttrs(str, ti, n, null);
       if (resEnd > 0) {
-        tagStack.push(rawTag);
+        tagStack.push(str.slice(lt + 1, ti));
         collectingDepth = depth + 1;
         collectingTarget = 4;
         textBuf = "";
@@ -1161,7 +1483,7 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
     }
 
     const resEnd = scanAttrs(str, ti, n, null);
-    if (resEnd > 0) tagStack.push(rawTag);
+    if (resEnd > 0) tagStack.push(str.slice(lt + 1, ti));
     i = resEnd < 0 ? -resEnd : resEnd;
   }
 

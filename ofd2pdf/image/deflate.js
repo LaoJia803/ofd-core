@@ -1,6 +1,10 @@
-// Flate 压缩：浏览器用 CompressionStream，Node 用 zlib。
-// deflate（Flate 压缩）：浏览器用 CompressionStream，Node 用 zlib
+// Flate 压缩：Node 优先用同步 C++ zlib，浏览器用 CompressionStream。
 export async function deflate(bytes, zlib) {
+  if (zlib) {
+    const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const out = zlib.deflateSync(view);
+    return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+  }
   if (typeof CompressionStream !== 'undefined') {
     const cs = new CompressionStream('deflate');
     const writer = cs.writable.getWriter();
@@ -29,6 +33,5 @@ export async function deflate(bytes, zlib) {
     for (const c of chunks) { out.set(c, off); off += c.length; }
     return out;
   }
-  if (zlib) return new Uint8Array(zlib.deflateSync(Buffer.from(bytes)));
   throw new Error('当前环境不支持 deflate 压缩');
 }

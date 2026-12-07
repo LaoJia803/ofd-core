@@ -10,15 +10,38 @@ export function fmtNum(v) {
 }
 export function numList(str) {
   if (!str) return [];
-  return String(str).trim().split(/[\s,]+/).filter(Boolean).map(parseFloat);
+  const s = typeof str === 'string' ? str : String(str);
+  const len = s.length;
+  const out = [];
+  let i = 0;
+  while (i < len) {
+    // 跳过空白与逗号
+    while (i < len) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || c === 44 || c === 9 || c === 10 || c === 13) i++;
+      else break;
+    }
+    if (i >= len) break;
+    const start = i;
+    while (i < len) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || c === 44 || c === 9 || c === 10 || c === 13) break;
+      i++;
+    }
+    out.push(parseFloat(s.slice(start, i)));
+  }
+  return out;
 }
 // 以下两个工具在 ofd.js 中有权威实现。这里优先复用 ofd.js 的（更强：
 // decodeEntities 额外支持 &#xNN; 字符引用，base64ToBytes 已在核心统一健壮化），
 // 未加载 ofd.js 时回退本地实现，保证 ofd2pdf.js 仍可独立运行。
 export function unescapeXml(s) {
+  if (!s) return '';
+  const str = typeof s === 'string' ? s : String(s);
+  if (str.indexOf('&') < 0) return str;
   const fn = getCore() && getCore()._internals && getCore()._internals.decodeEntities;
-  if (fn) return fn(s);
-  return String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  if (fn) return fn(str);
+  return str.replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 }
 export function base64ToBytes(b64) {

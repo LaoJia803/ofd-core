@@ -54,13 +54,17 @@ var CRC_TABLE = (() => {
   }
   return t;
 })();
-function crc32(buf) {
-  let c = ~0;
+function crc32(buf, initial) {
+  if (typeof import_node_zlib.default.crc32 === "function") return import_node_zlib.default.crc32(buf, initial) >>> 0;
+  let c = initial !== void 0 ? ~initial : ~0;
   for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
   return ~c >>> 0;
 }
 function toBytes(s) {
   return Buffer.from(s, "utf8");
+}
+function isPrecompressed(name) {
+  return /\.(?:png|jpe?g|webp|gif)$/i.test(name);
 }
 var ZipWriter = class {
   constructor() {
@@ -70,7 +74,7 @@ var ZipWriter = class {
     if (typeof data === "string") data = toBytes(data);
     else if (typeof Buffer !== "undefined" && !(data instanceof Buffer) && !(data instanceof Uint8Array))
       data = Buffer.from(data);
-    this.entries.push({ name: toBytes(name), data });
+    this.entries.push({ rawName: name, name: toBytes(name), data });
   }
   // 组装 ZIP 字节流。
   build() {
@@ -78,14 +82,16 @@ var ZipWriter = class {
     const central = [];
     let offset = 0;
     for (const e of this.entries) {
-      const comp = import_node_zlib.default.deflateRawSync(e.data, { level: 9 });
+      const store = isPrecompressed(e.rawName);
+      const method = store ? 0 : 8;
+      const comp = store ? e.data : import_node_zlib.default.deflateRawSync(e.data, { level: 6 });
       const crc = crc32(e.data);
       const nameLen = e.name.length;
       const local = Buffer.alloc(30);
       local.writeUInt32LE(67324752, 0);
       local.writeUInt16LE(20, 4);
       local.writeUInt16LE(2048, 6);
-      local.writeUInt16LE(8, 8);
+      local.writeUInt16LE(method, 8);
       local.writeUInt16LE(0, 10);
       local.writeUInt16LE(0, 12);
       local.writeUInt32LE(crc, 14);
@@ -99,7 +105,7 @@ var ZipWriter = class {
       cd.writeUInt16LE(20, 4);
       cd.writeUInt16LE(20, 6);
       cd.writeUInt16LE(2048, 8);
-      cd.writeUInt16LE(8, 10);
+      cd.writeUInt16LE(method, 10);
       cd.writeUInt16LE(0, 12);
       cd.writeUInt16LE(0, 14);
       cd.writeUInt32LE(crc, 16);
@@ -450,13 +456,13 @@ function encodePng(width, height, rgba) {
   }
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   function chunk(type, data) {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const t = Buffer.from(type, "ascii");
-    const crcBuf = Buffer.concat([t, data]);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(crcBuf), 0);
-    return Buffer.concat([len, t, data, crc]);
+    const out = Buffer.allocUnsafe(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 4, "ascii");
+    if (data.length) out.set(data, 8);
+    const c = crc32(data, crc32(out.subarray(4, 8)));
+    out.writeUInt32BE(c, 8 + data.length);
+    return out;
   }
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
@@ -466,7 +472,7 @@ function encodePng(width, height, rgba) {
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
-  const idat = import_node_zlib2.default.deflateSync(raw, { level: 9 });
+  const idat = import_node_zlib2.default.deflateSync(raw, { level: 4 });
   return Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", Buffer.alloc(0))]);
 }
 
@@ -576,22 +582,25 @@ async function prefetchGradients(page, tc, OPS) {
     if (tc.fnArray[i] === OPS.shadingFill) ids.add(tc.argsArray[i][0]);
   }
   const map = /* @__PURE__ */ new Map();
-  for (const id of ids) {
-    try {
-      const p = await page.objs.get(id);
-      const stops = extractColorStops(p);
-      if (stops) {
-        map.set(id, {
-          stops,
-          // type: 'axial' | 'radial'
-          type: Array.isArray(p) && typeof p[1] === "string" ? p[1] : "axial",
-          p0: Array.isArray(p) && Array.isArray(p[4]) ? p[4] : null,
-          p1: Array.isArray(p) && Array.isArray(p[5]) ? p[5] : null
-        });
+  if (!ids.size) return map;
+  await Promise.all(
+    Array.from(ids, async (id) => {
+      try {
+        const p = await page.objs.get(id);
+        const stops = extractColorStops(p);
+        if (stops) {
+          map.set(id, {
+            stops,
+            // type: 'axial' | 'radial'
+            type: Array.isArray(p) && typeof p[1] === "string" ? p[1] : "axial",
+            p0: Array.isArray(p) && Array.isArray(p[4]) ? p[4] : null,
+            p1: Array.isArray(p) && Array.isArray(p[5]) ? p[5] : null
+          });
+        }
+      } catch (e) {
       }
-    } catch (e) {
-    }
-  }
+    })
+  );
   return map;
 }
 function patternImageId(args, OPS) {
@@ -617,29 +626,38 @@ async function prefetchPatternColors(page, tc, OPS) {
     }
   }
   const map = /* @__PURE__ */ new Map();
-  for (const id of ids) {
-    try {
-      const img = await page.objs.get(id);
-      const rgba = img && imageToRgba(img);
-      const c = avgRgba(rgba);
-      if (c) map.set(id, c);
-    } catch (e) {
-    }
-  }
+  if (!ids.size) return map;
+  await Promise.all(
+    Array.from(ids, async (id) => {
+      try {
+        const img = await page.objs.get(id);
+        const rgba = img && imageToRgba(img);
+        const c = avgRgba(rgba);
+        if (c) map.set(id, c);
+      } catch (e) {
+      }
+    })
+  );
   return map;
 }
 async function waitImages(page, tc, OPS, imageStore) {
-  const ids = [];
+  const pending = [];
+  const seen = /* @__PURE__ */ new Set();
   for (let i = 0; i < tc.fnArray.length; i++) {
-    if (tc.fnArray[i] === OPS.paintImageXObject) ids.push(tc.argsArray[i][0]);
-  }
-  if (!ids.length) return;
-  const deadline = Date.now() + 8e3;
-  for (const id of ids) {
-    while (!page.objs.has(id)) {
-      if (Date.now() > deadline) break;
-      await new Promise((r) => setTimeout(r, 20));
+    if (tc.fnArray[i] === OPS.paintImageXObject) {
+      const id = tc.argsArray[i][0];
+      if (!seen.has(id) && !page.objs.has(id)) {
+        seen.add(id);
+        pending.push(id);
+      }
     }
+  }
+  if (!pending.length) return;
+  const deadline = Date.now() + 8e3;
+  let remaining = pending;
+  while (remaining.length && Date.now() <= deadline) {
+    await new Promise((r) => setTimeout(r, 2));
+    remaining = remaining.filter((id) => !page.objs.has(id));
   }
 }
 
@@ -715,6 +733,10 @@ function emit(st, xml) {
 var import_node_crypto = __toESM(require("node:crypto"));
 function fmt(n, digits) {
   if (!isFinite(n)) return "0";
+  if (digits === void 0 && n > -1e11 && n < 1e11) {
+    const r = Math.round(n * 1e4) / 1e4;
+    return r === 0 ? "0" : String(r);
+  }
   const d = digits === void 0 ? 4 : digits;
   let s = n.toFixed(d);
   if (d > 0) s = s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
@@ -722,7 +744,9 @@ function fmt(n, digits) {
   return s;
 }
 function esc(s) {
-  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const str = typeof s === "string" ? s : String(s);
+  if (!/[&<>"]/.test(str)) return str;
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 function randomId() {
   return import_node_crypto.default.randomBytes(16).toString("hex");
@@ -853,7 +877,6 @@ function emitText(st, ctx, glyphArr) {
   const { fonts, fontCmap, nextId } = ctx;
   const { ctm } = gs;
   const { tm, fontName, fontSize } = ts;
-  const M = matMul(ctm, tm);
   const tmScale = Math.hypot(tm[0], tm[1]) || 1;
   const sizeTs = (fontSize || 1) * tmScale;
   const tmUnit = tmScale > 1e-6 ? [tm[0] / tmScale, tm[1] / tmScale, tm[2] / tmScale, tm[3] / tmScale, tm[4], tm[5]] : tm;
