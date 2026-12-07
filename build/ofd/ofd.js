@@ -1,5 +1,5 @@
 /*!
- * ofd.js v1.0.1 — OFD 纯前端解析与 SVG 渲染引擎
+ * ofd.js v1.0.2 — OFD 纯前端解析与 SVG 渲染引擎
  * 零依赖，内置纯 JS RFC 1951 DEFLATE 解压与单遍 XML 解析
  */
 (function () {
@@ -9189,7 +9189,7 @@
       decodeEntities
     }
   };
-  OFD.version = "1.0.1";
+  OFD.version = "1.0.2";
   globalThis.OFD = OFD;
 })();
 
