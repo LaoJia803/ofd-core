@@ -1,6 +1,6 @@
 {
   "name": "ofd-core",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "OFD预览器与渲染引擎",
   "scripts": {

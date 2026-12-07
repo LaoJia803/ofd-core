@@ -2,15 +2,7 @@ import { asn1TimeToMs, oidName } from "../core/asn1.js";
 import { parseOFD } from "../core/document.js";
 import { ensureImageDataUrlSync } from "../core/image.js";
 import { ensureSignatureDetails } from "../core/signature.js";
-import {
-  abortRangeDownload,
-  ensureEntries,
-  ensureEntry,
-  readZip,
-  readZipFromUrl,
-  startBackgroundDownload,
-} from "../core/zip.js";
-import { resolvePath } from "../shared/path.js";
+import { readZip } from "../core/zip.js";
 import {
   builtinFontStack,
   ensureFontLoaded,
@@ -56,25 +48,10 @@ export async function renderPageToString(ofd, pageIndex, opts) {
   const pgTag = _profiling ? "page-" + pageIndex : "";
   if (_profiling)
     mark("页面 " + (pageIndex + 1) + "：解析页面 XML", pgTag);
-  // Range 模式下先按需拉取本页 XML，再同步解析
-  const pageEntry = doc.pages[pageIndex];
-  if (pageEntry && !pageEntry._parsed && ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-    await ensureEntry(ofd.zip, pageEntry.baseLoc);
-  }
   const page = ensurePageParsedSync(ofd, pageIndex);
   const pageBox = page.pageBox || doc.pageBox;
   const pageW = pageBox.w,
     pageH = pageBox.h;
-
-  // 若本页引用了尚未解析的模板页，在 Range 模式下先批量拉取模板 XML
-  if (page.templates.length && ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-    const tplPaths = [];
-    for (const t of page.templates) {
-      const tpl = doc.templateById.get(t.templateId);
-      if (tpl && !tpl._parsed && tpl.baseLoc) tplPaths.push(tpl.baseLoc);
-    }
-    if (tplPaths.length) await ensureEntries(ofd.zip, tplPaths);
-  }
 
   const layers = [];
   for (const t of page.templates) {
@@ -119,24 +96,6 @@ export async function renderPageToString(ofd, pageIndex, opts) {
       for (const obj of stamp.objects || [])
         collectObjectResources(obj, doc.res, imgIds, fontIds, seenComposite);
     }
-
-  // Range 模式下一次批量拉取本页用到的所有图像与内嵌字体条目，再同步解码
-  if (ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-    const resPaths = [];
-    for (const id of imgIds) {
-      const mm = doc.res.multiMedias[id];
-      if (mm && !mm.dataUrl && mm.mediaFile) {
-        resPaths.push(resolvePath(mm.baseDir + "/_.x", mm.mediaFile));
-      }
-    }
-    for (const fid of fontIds) {
-      const f = doc.res.fonts[fid];
-      if (f && f.fontFile) {
-        resPaths.push(resolvePath(f.fontBaseDir + "/_.x", f.fontFile));
-      }
-    }
-    if (resPaths.length) await ensureEntries(ofd.zip, resPaths);
-  }
 
   const prefetchTasks = [];
   for (const id of imgIds) {
@@ -210,54 +169,30 @@ function svgStringToElement(svgString) {
   return container.firstElementChild;
 }
 
-export async function load(source, opts) {
-  opts = opts || {};
+export async function load(source) {
   mark("读取文件数据", "load");
-  let zip;
+  let data;
   if (typeof source === "string") {
     if (/^(javascript|file|data):/i.test(source))
       throw new Error("不安全的 URL 协议");
-    // 优先走 HEAD + Range 切片加载：快速读取 ZIP 目录与元数据，首屏即渲染，其余切片后台渐进下载
-    const rangeResult = await readZipFromUrl(source, opts);
-    if (rangeResult && rangeResult.zip) {
-      zip = rangeResult.zip;
-      mark("ZIP 目录读取（Range）", "load");
-      const ofd = await parseOFD(zip);
-      startBackgroundDownload(zip);
-      return ofd;
-    }
-    let data;
-    if (rangeResult && rangeResult.fallbackFull) {
-      data = rangeResult.fallbackFull;
-    } else {
-      const res = await fetch(source, opts.signal ? { signal: opts.signal } : undefined);
-      if (!res.ok)
-        throw new Error("加载 OFD 失败: " + res.status + " " + res.statusText);
-      data = new Uint8Array(await res.arrayBuffer());
-    }
-    zip = await readZip(data);
+    const res = await fetch(source);
+    if (!res.ok)
+      throw new Error("加载 OFD 失败: " + res.status + " " + res.statusText);
+    data = new Uint8Array(await res.arrayBuffer());
+  } else if (typeof Blob !== "undefined" && source instanceof Blob) {
+    data = new Uint8Array(await source.arrayBuffer());
+  } else if (source instanceof ArrayBuffer) {
+    data = new Uint8Array(source);
+  } else if (source instanceof Uint8Array) {
+    data = source;
+  } else if (source && source.byteLength !== undefined) {
+    data = new Uint8Array(source.buffer ? source.buffer : source);
   } else {
-    let data;
-    if (typeof Blob !== "undefined" && source instanceof Blob) {
-      data = new Uint8Array(await source.arrayBuffer());
-    } else if (source instanceof ArrayBuffer) {
-      data = new Uint8Array(source);
-    } else if (source instanceof Uint8Array) {
-      data = source;
-    } else if (source && source.byteLength !== undefined) {
-      data = new Uint8Array(source.buffer ? source.buffer : source);
-    } else {
-      throw new Error("不支持的 source 类型");
-    }
-    zip = await readZip(data);
+    throw new Error("不支持的 source 类型");
   }
+  const zip = await readZip(data);
   mark("ZIP 解压", "load");
   return await parseOFD(zip);
-}
-
-// 主动中止后台 Range 切片下载（切换或关闭文档时调用）
-export function close(ofd) {
-  if (ofd && ofd.zip) abortRangeDownload(ofd.zip);
 }
 
 export async function renderPage(ofd, pageIndex, opts) {
@@ -277,10 +212,6 @@ export function getPageCount(ofd) {
 
 export async function getPageDimensions(ofd, pageIndex) {
   if (pageIndex == null) pageIndex = 0;
-  const pageEntry = ofd.document.pages[pageIndex];
-  if (pageEntry && !pageEntry._parsed && ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-    await ensureEntry(ofd.zip, pageEntry.baseLoc);
-  }
   const page = ensurePageParsedSync(ofd, pageIndex);
   const box = page.pageBox || ofd.document.pageBox;
   return { width: box.w, height: box.h, unit: "mm" };

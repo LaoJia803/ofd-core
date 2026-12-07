@@ -1,5 +1,5 @@
 /*!
- * ofd.js v1.0.3 — OFD 纯前端解析与 SVG 渲染引擎
+ * ofd.js v1.0.4 — OFD 纯前端解析与 SVG 渲染引擎
  * 零依赖，内置纯 JS RFC 1951 DEFLATE 解压与单遍 XML 解析
  */
 (function () {
@@ -3075,9 +3075,9 @@
           i = end2 < 0 ? n : end2 + 3;
           continue;
         }
-        const close2 = str.startsWith("<!--", lt) ? "-->" : ">";
-        const end = str.indexOf(close2, lt + 2);
-        i = end < 0 ? n : end + close2.length;
+        const close = str.startsWith("<!--", lt) ? "-->" : ">";
+        const end = str.indexOf(close, lt + 2);
+        i = end < 0 ? n : end + close.length;
         continue;
       }
       if (c1 === 63) {
@@ -3978,7 +3978,10 @@
     }
     return _utf8Decoder.decode(data.subarray(start, start + len));
   }
-  function parseZipCentralDirectory(data, view, len) {
+  async function readZip(data) {
+    if (!(data instanceof Uint8Array)) data = new Uint8Array(data);
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const len = data.byteLength;
     let eocd = -1;
     for (let i = len - 22; i >= 0 && i >= len - 22 - 65535; i--) {
       if (data[i] === 80 && data[i + 1] === 75 && data[i + 2] === 5 && data[i + 3] === 6) {
@@ -3990,13 +3993,8 @@
     if (view.getUint32(eocd + 16, true) === 4294967295) {
       throw new Error("暂不支持 ZIP64 格式的 OFD 文件");
     }
-    return {
-      cdEntries: view.getUint16(eocd + 10, true),
-      cdSize: view.getUint32(eocd + 12, true),
-      cdOffset: view.getUint32(eocd + 16, true)
-    };
-  }
-  function parseZipEntries(data, view, cdOffset, cdEntries) {
+    const cdEntries = view.getUint16(eocd + 10, true);
+    const cdOffset = view.getUint32(eocd + 16, true);
     const entries = /* @__PURE__ */ Object.create(null);
     let off = cdOffset;
     for (let i = 0; i < cdEntries; i++) {
@@ -4009,357 +4007,10 @@
       const commentLen = view.getUint16(off + 32, true);
       const localOff = view.getUint32(off + 42, true);
       const name = decodeZipName(data, off + 46, nameLen);
-      entries[name] = {
-        compMethod,
-        compSize,
-        uncompSize,
-        localOff,
-        cdNameLen: nameLen,
-        cdExtraLen: extraLen
-      };
+      entries[name] = { compMethod, compSize, uncompSize, localOff };
       off += 46 + nameLen + extraLen + commentLen;
     }
-    return entries;
-  }
-  async function readZip(data) {
-    if (!(data instanceof Uint8Array)) data = new Uint8Array(data);
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const len = data.byteLength;
-    const { cdEntries, cdOffset } = parseZipCentralDirectory(data, view, len);
-    const entries = parseZipEntries(data, view, cdOffset, cdEntries);
     return { data, view, entries, cache: new LRUCache(ZIP_ENTRY_CACHE_MAX) };
-  }
-  var DEFAULT_RANGE_CHUNK = 128 * 1024;
-  var DEFAULT_MIN_RANGE_SIZE = 64 * 1024;
-  var MAX_COALESCED_CHUNKS = 4;
-  async function fetchChunkRun(rs, startChunk, endChunk) {
-    const startByte = startChunk * rs.chunkSize;
-    const endByte = Math.min(rs.totalSize, (endChunk + 1) * rs.chunkSize) - 1;
-    const reqPromise = (async () => {
-      const res = await rs.fetchFn(rs.url, {
-        headers: { Range: "bytes=" + startByte + "-" + endByte },
-        signal: rs.controller.signal
-      });
-      if (res.status !== 206 && res.status !== 200) {
-        throw new Error("切片请求失败: " + res.status + " " + res.statusText);
-      }
-      const buf = new Uint8Array(await res.arrayBuffer());
-      if (res.status === 200) {
-        rs.data.set(buf.subarray(0, rs.totalSize), 0);
-        for (let c = 0; c < rs.chunkCount; c++) {
-          if (!rs.loadedChunks[c]) {
-            rs.loadedChunks[c] = 1;
-            rs.loadedCount++;
-          }
-        }
-        rs.loadedBytes = rs.totalSize;
-        rs.complete = true;
-        rs.emitProgress("complete");
-        return;
-      }
-      const expectedLen = endByte - startByte + 1;
-      if (buf.byteLength !== expectedLen) {
-        throw new Error(
-          "切片长度不匹配: 期望 " + expectedLen + " 实际 " + buf.byteLength
-        );
-      }
-      rs.data.set(buf, startByte);
-      let newlyLoaded = 0;
-      for (let c = startChunk; c <= endChunk; c++) {
-        if (!rs.loadedChunks[c]) {
-          rs.loadedChunks[c] = 1;
-          rs.loadedCount++;
-          const cStart = c * rs.chunkSize;
-          const cEnd = Math.min(rs.totalSize, cStart + rs.chunkSize);
-          newlyLoaded += cEnd - cStart;
-        }
-      }
-      rs.loadedBytes += newlyLoaded;
-      if (rs.loadedCount >= rs.chunkCount) rs.complete = true;
-      rs.emitProgress(rs.complete ? "complete" : "downloading");
-    })();
-    for (let c = startChunk; c <= endChunk; c++) {
-      rs.inFlight.set(c, reqPromise);
-    }
-    try {
-      await reqPromise;
-    } finally {
-      for (let c = startChunk; c <= endChunk; c++) {
-        if (rs.inFlight.get(c) === reqPromise) rs.inFlight.delete(c);
-      }
-    }
-  }
-  async function ensureByteRange(rs, startByte, endByte) {
-    if (rs.complete) return;
-    const clampedStart = Math.max(0, startByte);
-    const clampedEnd = Math.min(rs.totalSize, endByte);
-    if (clampedEnd <= clampedStart) return;
-    const c0 = Math.floor(clampedStart / rs.chunkSize);
-    const c1 = Math.floor((clampedEnd - 1) / rs.chunkSize);
-    const waits = /* @__PURE__ */ new Set();
-    const missing = [];
-    for (let c = c0; c <= c1; c++) {
-      if (rs.loadedChunks[c]) continue;
-      const inflight = rs.inFlight.get(c);
-      if (inflight) waits.add(inflight);
-      else missing.push(c);
-    }
-    let i = 0;
-    while (i < missing.length) {
-      const runStart = missing[i];
-      let runEnd = runStart;
-      while (i + 1 < missing.length && missing[i + 1] === runEnd + 1 && runEnd - runStart + 1 < MAX_COALESCED_CHUNKS) {
-        i++;
-        runEnd = missing[i];
-      }
-      waits.add(fetchChunkRun(rs, runStart, runEnd));
-      i++;
-    }
-    if (waits.size) await Promise.all(waits);
-  }
-  async function ensureEntries(zip, names) {
-    if (!zip || !zip._range || zip._range.complete || !names || !names.length)
-      return;
-    const rs = zip._range;
-    const missingSet = /* @__PURE__ */ new Set();
-    const waits = /* @__PURE__ */ new Set();
-    const validEntries = [];
-    for (let i = 0; i < names.length; i++) {
-      const name = names[i];
-      if (!name || zip.cache && zip.cache.has(name)) continue;
-      const e = zip.entries[name];
-      if (!e) continue;
-      validEntries.push(e);
-      const estHeader = 30 + (e.cdNameLen || 0) + Math.max(e.cdExtraLen || 0, 64);
-      const startByte = e.localOff;
-      const endByte = Math.min(rs.totalSize, startByte + estHeader + e.compSize);
-      const c0 = Math.floor(startByte / rs.chunkSize);
-      const c1 = Math.floor((endByte - 1) / rs.chunkSize);
-      for (let c = c0; c <= c1; c++) {
-        if (rs.loadedChunks[c]) continue;
-        const inflight = rs.inFlight.get(c);
-        if (inflight) waits.add(inflight);
-        else missingSet.add(c);
-      }
-    }
-    if (missingSet.size) {
-      const missing = Array.from(missingSet).sort((a, b) => a - b);
-      let i = 0;
-      while (i < missing.length) {
-        const runStart = missing[i];
-        let runEnd = runStart;
-        while (i + 1 < missing.length && missing[i + 1] === runEnd + 1 && runEnd - runStart + 1 < MAX_COALESCED_CHUNKS) {
-          i++;
-          runEnd = missing[i];
-        }
-        waits.add(fetchChunkRun(rs, runStart, runEnd));
-        i++;
-      }
-    }
-    if (waits.size) await Promise.all(waits);
-    for (let i = 0; i < validEntries.length; i++) {
-      const e = validEntries[i];
-      const lOff = e.localOff;
-      const d = zip.data;
-      const nameLen = d[lOff + 26] | d[lOff + 27] << 8;
-      const extraLen = d[lOff + 28] | d[lOff + 29] << 8;
-      const actualEnd = lOff + 30 + nameLen + extraLen + e.compSize;
-      await ensureByteRange(rs, lOff, actualEnd);
-    }
-  }
-  async function ensureEntry(zip, name) {
-    if (!zip || !zip._range || zip._range.complete || !name) return;
-    return ensureEntries(zip, [name]);
-  }
-  function startBackgroundDownload(zip) {
-    if (!zip || !zip._range) return;
-    const rs = zip._range;
-    if (rs.bgStarted || rs.complete || !rs.background) return;
-    rs.bgStarted = true;
-    const concurrency = Math.max(1, rs.concurrency || 2);
-    let cursor = 0;
-    const worker = async () => {
-      while (!rs.complete && !rs.controller.signal.aborted) {
-        let nextChunk = -1;
-        while (cursor < rs.chunkCount) {
-          const c = cursor++;
-          if (!rs.loadedChunks[c] && !rs.inFlight.has(c)) {
-            nextChunk = c;
-            break;
-          }
-        }
-        if (nextChunk < 0) break;
-        try {
-          await fetchChunkRun(rs, nextChunk, nextChunk);
-        } catch (e) {
-          if (rs.controller.signal.aborted) break;
-          break;
-        }
-      }
-    };
-    const workers = [];
-    for (let w = 0; w < concurrency; w++) workers.push(worker());
-    rs.bgPromise = Promise.all(workers).catch(() => {
-    });
-  }
-  function abortRangeDownload(zip) {
-    if (zip && zip._range && zip._range.controller) {
-      zip._range.controller.abort();
-    }
-  }
-  async function readZipFromUrl(url, opts) {
-    opts = opts || {};
-    if (opts.range === false) return null;
-    const fetchFn = opts.fetch || fetch;
-    const chunkSize = opts.chunkSize > 0 ? opts.chunkSize : DEFAULT_RANGE_CHUNK;
-    const minRangeSize = opts.minRangeSize >= 0 ? opts.minRangeSize : DEFAULT_MIN_RANGE_SIZE;
-    const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
-    const controller = new AbortController();
-    if (opts.signal) {
-      if (opts.signal.aborted) controller.abort();
-      else opts.signal.addEventListener("abort", () => controller.abort(), { once: true });
-    }
-    let headRes;
-    try {
-      headRes = await fetchFn(url, { method: "HEAD", signal: controller.signal });
-    } catch (e) {
-      if (controller.signal.aborted) throw e;
-      return null;
-    }
-    if (!headRes.ok) return null;
-    const headLen = parseInt(headRes.headers.get("content-length") || "", 10);
-    const acceptRanges = (headRes.headers.get("accept-ranges") || "").toLowerCase();
-    const headEncoding = (headRes.headers.get("content-encoding") || "").toLowerCase();
-    const headCompressed = !!(headEncoding && headEncoding !== "identity");
-    if (!Number.isFinite(headLen) || headLen <= 0) return null;
-    if (acceptRanges === "none") return null;
-    if (!headCompressed && headLen <= minRangeSize) return null;
-    const parseContentRange = (hdr) => {
-      const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec((hdr || "").trim());
-      if (!m) return null;
-      return {
-        start: parseInt(m[1], 10),
-        end: parseInt(m[2], 10),
-        total: parseInt(m[3], 10)
-      };
-    };
-    if (onProgress) {
-      onProgress({
-        loaded: 0,
-        total: headLen,
-        percent: 0,
-        phase: "head",
-        rangeMode: true
-      });
-    }
-    const TAIL_PROBE = 65557;
-    let tailStartReq;
-    let rangeHeader;
-    if (headCompressed) {
-      tailStartReq = -1;
-      rangeHeader = "bytes=-" + TAIL_PROBE;
-    } else {
-      const tailStartByte = Math.max(0, headLen - TAIL_PROBE);
-      tailStartReq = Math.floor(tailStartByte / chunkSize) * chunkSize;
-      rangeHeader = "bytes=" + tailStartReq + "-" + (headLen - 1);
-    }
-    let tailRes = await fetchFn(url, {
-      headers: { Range: rangeHeader },
-      signal: controller.signal
-    });
-    if (tailRes.status === 200) {
-      const full = new Uint8Array(await tailRes.arrayBuffer());
-      return { fallbackFull: full };
-    }
-    if (tailRes.status !== 206) return null;
-    let tailBuf = new Uint8Array(await tailRes.arrayBuffer());
-    let cr = parseContentRange(tailRes.headers.get("content-range"));
-    let totalSize;
-    let tailStart;
-    if (cr) {
-      totalSize = cr.total;
-      tailStart = cr.start;
-      if (tailBuf.byteLength !== cr.end - cr.start + 1) return null;
-      if (cr.end < totalSize - 1) {
-        const realStart = Math.floor(Math.max(0, totalSize - TAIL_PROBE) / chunkSize) * chunkSize;
-        tailRes = await fetchFn(url, {
-          headers: { Range: "bytes=" + realStart + "-" + (totalSize - 1) },
-          signal: controller.signal
-        });
-        if (tailRes.status !== 206) return null;
-        tailBuf = new Uint8Array(await tailRes.arrayBuffer());
-        if (tailBuf.byteLength !== totalSize - realStart) return null;
-        tailStart = realStart;
-      }
-    } else {
-      if (headCompressed) return null;
-      totalSize = headLen;
-      tailStart = tailStartReq;
-      if (tailBuf.byteLength !== totalSize - tailStart) return null;
-    }
-    if (totalSize <= minRangeSize) return null;
-    const chunkCount = Math.ceil(totalSize / chunkSize);
-    const data = new Uint8Array(totalSize);
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const loadedChunks = new Uint8Array(chunkCount);
-    const rs = {
-      url,
-      fetchFn,
-      totalSize,
-      chunkSize,
-      chunkCount,
-      data,
-      loadedChunks,
-      loadedCount: 0,
-      loadedBytes: 0,
-      inFlight: /* @__PURE__ */ new Map(),
-      complete: false,
-      background: opts.background !== false,
-      concurrency: opts.concurrency || 2,
-      bgStarted: false,
-      bgPromise: null,
-      controller,
-      emitProgress(phase) {
-        if (!onProgress) return;
-        const percent = rs.totalSize ? Math.min(100, Math.round(rs.loadedBytes / rs.totalSize * 100)) : 100;
-        onProgress({
-          loaded: rs.loadedBytes,
-          total: rs.totalSize,
-          percent,
-          phase,
-          rangeMode: true
-        });
-      }
-    };
-    data.set(tailBuf, tailStart);
-    const firstFullChunk = Math.ceil(tailStart / chunkSize);
-    for (let c = firstFullChunk; c < chunkCount; c++) {
-      loadedChunks[c] = 1;
-      rs.loadedCount++;
-      const cStart = c * chunkSize;
-      rs.loadedBytes += Math.min(totalSize, cStart + chunkSize) - cStart;
-    }
-    if (rs.loadedCount >= chunkCount) rs.complete = true;
-    rs.emitProgress("directory");
-    let cdInfo;
-    try {
-      cdInfo = parseZipCentralDirectory(data, view, totalSize);
-    } catch (e) {
-      return null;
-    }
-    const { cdEntries, cdSize, cdOffset } = cdInfo;
-    if (cdOffset < tailStart) {
-      await ensureByteRange(rs, cdOffset, cdOffset + cdSize);
-    }
-    const entries = parseZipEntries(data, view, cdOffset, cdEntries);
-    const zip = {
-      data,
-      view,
-      entries,
-      cache: new LRUCache(ZIP_ENTRY_CACHE_MAX),
-      _range: rs
-    };
-    return { zip };
   }
   function readEntrySync(zip, name) {
     if (!zip) return null;
@@ -4394,11 +4045,9 @@
     return _utf8Decoder.decode(bytes);
   }
   async function readEntry(zip, name) {
-    await ensureEntry(zip, name);
     return readEntrySync(zip, name);
   }
   async function readEntryText(zip, name) {
-    await ensureEntry(zip, name);
     return readEntryTextSync(zip, name);
   }
   function bytesToBase64(bytes) {
@@ -5594,9 +5243,9 @@
           i = end2 < 0 ? n : end2 + 3;
           continue;
         }
-        const close2 = str.startsWith("<!--", lt) ? "-->" : ">";
-        const end = str.indexOf(close2, lt + 2);
-        i = end < 0 ? n : end + close2.length;
+        const close = str.startsWith("<!--", lt) ? "-->" : ">";
+        const end = str.indexOf(close, lt + 2);
+        i = end < 0 ? n : end + close.length;
         continue;
       }
       if (c1 === 63) {
@@ -6080,9 +5729,9 @@
       if (lt < 0) break;
       const c1 = compSection.charCodeAt(lt + 1);
       if (c1 === 33) {
-        const close2 = compSection.startsWith("<![CDATA[", lt) ? "]]>" : compSection.startsWith("<!--", lt) ? "-->" : ">";
-        const end = compSection.indexOf(close2, lt + 2);
-        pos = end < 0 ? n : end + close2.length;
+        const close = compSection.startsWith("<![CDATA[", lt) ? "]]>" : compSection.startsWith("<!--", lt) ? "-->" : ">";
+        const end = compSection.indexOf(close, lt + 2);
+        pos = end < 0 ? n : end + close.length;
         continue;
       }
       if (c1 === 63 || c1 === 47) {
@@ -6137,9 +5786,9 @@
         if (nlt < 0) break;
         const nc1 = compSection.charCodeAt(nlt + 1);
         if (nc1 === 33) {
-          const close2 = compSection.startsWith("<![CDATA[", nlt) ? "]]>" : compSection.startsWith("<!--", nlt) ? "-->" : ">";
-          const end = compSection.indexOf(close2, nlt + 2);
-          search = end < 0 ? n : end + close2.length;
+          const close = compSection.startsWith("<![CDATA[", nlt) ? "]]>" : compSection.startsWith("<!--", nlt) ? "-->" : ">";
+          const end = compSection.indexOf(close, nlt + 2);
+          search = end < 0 ? n : end + close.length;
           continue;
         }
         if (nc1 === 63) {
@@ -6874,20 +6523,10 @@
   async function parseSignatures(signaturesPath, zip) {
     const stamps = [];
     const signatures = [];
-    await ensureEntry(zip, signaturesPath);
     const sigsXmlText = readEntryTextSync(zip, signaturesPath);
     if (!sigsXmlText) return { stamps, signatures };
     const sigsRoot = parseXml(sigsXmlText).documentElement;
-    const sigEls = children(sigsRoot, "Signature");
-    if (zip._range && !zip._range.complete && sigEls.length) {
-      const sigPaths = [];
-      for (const sig of sigEls) {
-        const loc = attr(sig, "BaseLoc");
-        if (loc) sigPaths.push(resolvePath(signaturesPath, loc));
-      }
-      if (sigPaths.length) await ensureEntries(zip, sigPaths);
-    }
-    for (const sig of sigEls) {
+    for (const sig of children(sigsRoot, "Signature")) {
       const sigBaseLoc = attr(sig, "BaseLoc");
       if (!sigBaseLoc) continue;
       const sigPath = resolvePath(signaturesPath, sigBaseLoc);
@@ -6928,7 +6567,6 @@
         const sealBaseLoc = text(child(sealEl, "BaseLoc"));
         if (sealBaseLoc) {
           const sealPath = resolvePath(sigPath, sealBaseLoc);
-          await ensureEntry(zip, sealPath);
           const sealBytes = readEntrySync(zip, sealPath);
           if (sealBytes) {
             const pic = extractSealPicture(sealBytes);
@@ -6949,11 +6587,8 @@
       const signedValue = child(sigRoot, "SignedValue");
       if (signedValue) {
         signedValuePath = text(signedValue);
-        if (signedValuePath) {
-          const svFull = resolvePath(sigPath, signedValuePath);
-          await ensureEntry(zip, svFull);
-          svBytes = readEntrySync(zip, svFull);
-        }
+        if (signedValuePath)
+          svBytes = readEntrySync(zip, resolvePath(sigPath, signedValuePath));
       }
       if (!sealDataUrl && !sealOfd && svBytes) {
         const pic = extractSealPicture(svBytes);
@@ -7044,7 +6679,6 @@
       String(sig.signaturePath || "").replace(/^\//, ""),
       sig.signedValuePath
     );
-    await ensureEntry(ofd.zip, svPath);
     const raw = readEntrySync(ofd.zip, svPath);
     if (!raw) return { state: "unknown", message: "签名值文件缺失" };
     const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
@@ -7089,14 +6723,6 @@
         status: "unknown",
         message: "签名未包含摘要引用（References）数据，无法验证"
       };
-    }
-    if (ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-      const refPaths = [];
-      for (const ref of sig.references) {
-        if (ref.fileRef && ref.checkValue)
-          refPaths.push(ref.fileRef.replace(/^\//, ""));
-      }
-      if (refPaths.length) await ensureEntries(ofd.zip, refPaths);
     }
     const checked = [];
     const failed = [];
@@ -7219,21 +6845,10 @@
   async function parseAnnotations(annotationsPath, zip, ctx) {
     ctx = ctx || {};
     const stamps = [];
-    await ensureEntry(zip, annotationsPath);
     const annotsXmlText = readEntryTextSync(zip, annotationsPath);
     if (!annotsXmlText) return stamps;
     const annotsRoot = parseXml(annotsXmlText).documentElement;
-    const pageEls = children(annotsRoot, "Page");
-    if (zip._range && !zip._range.complete && pageEls.length) {
-      const paths = [];
-      for (const pa of pageEls) {
-        const fileLocEl = child(pa, "FileLoc");
-        const fileLoc = fileLocEl ? text(fileLocEl) : attr(pa, "FileLoc");
-        if (fileLoc) paths.push(resolvePath(annotationsPath, fileLoc));
-      }
-      if (paths.length) await ensureEntries(zip, paths);
-    }
-    for (const pa of pageEls) {
+    for (const pa of children(annotsRoot, "Page")) {
       const pageId = attr(pa, "PageID");
       const fileLocEl = child(pa, "FileLoc");
       const fileLoc = fileLocEl ? text(fileLocEl) : attr(pa, "FileLoc");
@@ -7670,7 +7285,6 @@
     if (emb && emb._zip && emb.fontFile) {
       try {
         const fontPath = resolvePath(emb.baseDir + "/_.x", emb.fontFile);
-        await ensureEntry(emb._zip, fontPath);
         const bytes = readEntrySync(emb._zip, fontPath);
         if (bytes) {
           const face = new FontFace(familyName, bytes);
@@ -7825,7 +7439,6 @@
   // ofd/core/document.js
   async function parseDocument(zip) {
     mark("解析 OFD.xml", "load");
-    await ensureEntry(zip, "OFD.xml");
     const ofdXmlText = readEntryTextSync(zip, "OFD.xml");
     if (!ofdXmlText) throw new Error("OFD.xml 不存在");
     const ofdRoot = parseXml(ofdXmlText).documentElement;
@@ -7859,7 +7472,6 @@
     }
     const docRootEl = child(docBody, "DocRoot");
     const docPath = resolvePath("OFD.xml", text(docRootEl));
-    await ensureEntry(zip, docPath);
     const docXmlText = readEntryTextSync(zip, docPath);
     if (!docXmlText) throw new Error("Document.xml 不存在: " + docPath);
     const docRoot = parseXml(docXmlText).documentElement;
@@ -7884,18 +7496,6 @@
     };
     const publicRes = child(common, "PublicRes");
     const documentRes = child(common, "DocumentRes");
-    const signaturesEl = child(docBody, "Signatures");
-    const annotationsEl = child(docRoot, "Annotations");
-    const embeddedOutlinesEl = child(docRoot, "Outlines");
-    if (zip._range && !zip._range.complete) {
-      const metaPaths = [];
-      if (publicRes) metaPaths.push(resolvePath(docPath, text(publicRes)));
-      if (documentRes) metaPaths.push(resolvePath(docPath, text(documentRes)));
-      if (signaturesEl) metaPaths.push(resolvePath("OFD.xml", text(signaturesEl)));
-      if (annotationsEl) metaPaths.push(resolvePath(docPath, text(annotationsEl)));
-      if (!embeddedOutlinesEl) metaPaths.push(resolvePath(docPath, "Document_Structure.xml"));
-      if (metaPaths.length) await ensureEntries(zip, metaPaths);
-    }
     let pubComp = null;
     let docResComp = null;
     if (publicRes) {
@@ -7935,6 +7535,7 @@
     })) : [];
     let stamps = [];
     let signatures = [];
+    const signaturesEl = child(docBody, "Signatures");
     if (signaturesEl) {
       const signaturesPath = resolvePath("OFD.xml", text(signaturesEl));
       try {
@@ -7945,6 +7546,7 @@
         console.warn("[OFD] 解析签名文件失败：" + signaturesPath, e);
       }
     }
+    const annotationsEl = child(docRoot, "Annotations");
     if (annotationsEl) {
       const annotationsPath = resolvePath(docPath, text(annotationsEl));
       try {
@@ -7960,6 +7562,7 @@
       }
     }
     let outlines = [];
+    const embeddedOutlinesEl = child(docRoot, "Outlines");
     if (embeddedOutlinesEl) {
       outlines = parseOutline(embeddedOutlinesEl, pages);
     } else {
@@ -8927,21 +8530,9 @@
     const pgTag = _profiling ? "page-" + pageIndex : "";
     if (_profiling)
       mark("页面 " + (pageIndex + 1) + "：解析页面 XML", pgTag);
-    const pageEntry = doc.pages[pageIndex];
-    if (pageEntry && !pageEntry._parsed && ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-      await ensureEntry(ofd.zip, pageEntry.baseLoc);
-    }
     const page = ensurePageParsedSync(ofd, pageIndex);
     const pageBox = page.pageBox || doc.pageBox;
     const pageW = pageBox.w, pageH = pageBox.h;
-    if (page.templates.length && ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-      const tplPaths = [];
-      for (const t of page.templates) {
-        const tpl = doc.templateById.get(t.templateId);
-        if (tpl && !tpl._parsed && tpl.baseLoc) tplPaths.push(tpl.baseLoc);
-      }
-      if (tplPaths.length) await ensureEntries(ofd.zip, tplPaths);
-    }
     const layers = [];
     for (const t of page.templates) {
       if (t.zOrder !== "Foreground") {
@@ -8977,22 +8568,6 @@
         for (const obj of stamp.objects || [])
           collectObjectResources(obj, doc.res, imgIds, fontIds, seenComposite);
       }
-    if (ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-      const resPaths = [];
-      for (const id of imgIds) {
-        const mm = doc.res.multiMedias[id];
-        if (mm && !mm.dataUrl && mm.mediaFile) {
-          resPaths.push(resolvePath(mm.baseDir + "/_.x", mm.mediaFile));
-        }
-      }
-      for (const fid of fontIds) {
-        const f = doc.res.fonts[fid];
-        if (f && f.fontFile) {
-          resPaths.push(resolvePath(f.fontBaseDir + "/_.x", f.fontFile));
-        }
-      }
-      if (resPaths.length) await ensureEntries(ofd.zip, resPaths);
-    }
     const prefetchTasks = [];
     for (const id of imgIds) {
       const mm = doc.res.multiMedias[id];
@@ -9054,51 +8629,30 @@
     container.innerHTML = svgString;
     return container.firstElementChild;
   }
-  async function load(source, opts) {
-    opts = opts || {};
+  async function load(source) {
     mark("读取文件数据", "load");
-    let zip;
+    let data;
     if (typeof source === "string") {
       if (/^(javascript|file|data):/i.test(source))
         throw new Error("不安全的 URL 协议");
-      const rangeResult = await readZipFromUrl(source, opts);
-      if (rangeResult && rangeResult.zip) {
-        zip = rangeResult.zip;
-        mark("ZIP 目录读取（Range）", "load");
-        const ofd = await parseOFD(zip);
-        startBackgroundDownload(zip);
-        return ofd;
-      }
-      let data;
-      if (rangeResult && rangeResult.fallbackFull) {
-        data = rangeResult.fallbackFull;
-      } else {
-        const res = await fetch(source, opts.signal ? { signal: opts.signal } : void 0);
-        if (!res.ok)
-          throw new Error("加载 OFD 失败: " + res.status + " " + res.statusText);
-        data = new Uint8Array(await res.arrayBuffer());
-      }
-      zip = await readZip(data);
+      const res = await fetch(source);
+      if (!res.ok)
+        throw new Error("加载 OFD 失败: " + res.status + " " + res.statusText);
+      data = new Uint8Array(await res.arrayBuffer());
+    } else if (typeof Blob !== "undefined" && source instanceof Blob) {
+      data = new Uint8Array(await source.arrayBuffer());
+    } else if (source instanceof ArrayBuffer) {
+      data = new Uint8Array(source);
+    } else if (source instanceof Uint8Array) {
+      data = source;
+    } else if (source && source.byteLength !== void 0) {
+      data = new Uint8Array(source.buffer ? source.buffer : source);
     } else {
-      let data;
-      if (typeof Blob !== "undefined" && source instanceof Blob) {
-        data = new Uint8Array(await source.arrayBuffer());
-      } else if (source instanceof ArrayBuffer) {
-        data = new Uint8Array(source);
-      } else if (source instanceof Uint8Array) {
-        data = source;
-      } else if (source && source.byteLength !== void 0) {
-        data = new Uint8Array(source.buffer ? source.buffer : source);
-      } else {
-        throw new Error("不支持的 source 类型");
-      }
-      zip = await readZip(data);
+      throw new Error("不支持的 source 类型");
     }
+    const zip = await readZip(data);
     mark("ZIP 解压", "load");
     return await parseOFD(zip);
-  }
-  function close(ofd) {
-    if (ofd && ofd.zip) abortRangeDownload(ofd.zip);
   }
   async function renderPage(ofd, pageIndex, opts) {
     return svgStringToElement(await renderPageToString(ofd, pageIndex, opts));
@@ -9114,10 +8668,6 @@
   }
   async function getPageDimensions(ofd, pageIndex) {
     if (pageIndex == null) pageIndex = 0;
-    const pageEntry = ofd.document.pages[pageIndex];
-    if (pageEntry && !pageEntry._parsed && ofd.zip && ofd.zip._range && !ofd.zip._range.complete) {
-      await ensureEntry(ofd.zip, pageEntry.baseLoc);
-    }
     const page = ensurePageParsedSync(ofd, pageIndex);
     const box = page.pageBox || ofd.document.pageBox;
     return { width: box.w, height: box.h, unit: "mm" };
@@ -9215,7 +8765,6 @@
   // ofd/index.js
   var OFD = {
     load,
-    close,
     renderPage,
     renderPageToString,
     renderAll,
@@ -9244,7 +8793,7 @@
       decodeEntities
     }
   };
-  OFD.version = "1.0.3";
+  OFD.version = "1.0.4";
   globalThis.OFD = OFD;
 })();
 

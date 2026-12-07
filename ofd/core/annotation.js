@@ -1,6 +1,6 @@
 import { parseObjectEl } from "./page.js";
 import { parseXml } from "./parser.js";
-import { ensureEntries, ensureEntry, readEntryTextSync } from "./zip.js";
+import { readEntryTextSync } from "./zip.js";
 import { resolvePath } from "../shared/path.js";
 import {
   attr,
@@ -41,23 +41,11 @@ function parseAppearance(appearance, ctx) {
 export async function parseAnnotations(annotationsPath, zip, ctx) {
   ctx = ctx || {};
   const stamps = [];
-  await ensureEntry(zip, annotationsPath);
   const annotsXmlText = readEntryTextSync(zip, annotationsPath);
   if (!annotsXmlText) return stamps;
   const annotsRoot = parseXml(annotsXmlText).documentElement;
 
-  const pageEls = children(annotsRoot, "Page");
-  if (zip._range && !zip._range.complete && pageEls.length) {
-    const paths = [];
-    for (const pa of pageEls) {
-      const fileLocEl = child(pa, "FileLoc");
-      const fileLoc = fileLocEl ? text(fileLocEl) : attr(pa, "FileLoc");
-      if (fileLoc) paths.push(resolvePath(annotationsPath, fileLoc));
-    }
-    if (paths.length) await ensureEntries(zip, paths);
-  }
-
-  for (const pa of pageEls) {
+  for (const pa of children(annotsRoot, "Page")) {
     const pageId = attr(pa, "PageID");
     const fileLocEl = child(pa, "FileLoc");
     const fileLoc = fileLocEl ? text(fileLocEl) : attr(pa, "FileLoc");

@@ -1,4 +1,4 @@
-﻿﻿/*!
+﻿/*!
  * viewer.js — OFD 预览器应用逻辑
  * 依赖 ofd.js
  */
@@ -158,8 +158,6 @@
 
   async function openSource(source, fileName) {
     const token = ++state.loadToken; // 本次加载序号；之后若序号变化，说明已切换文件，旧流程立即退出
-    // 切换文档时立即中止上一个文档的后台 Range 切片下载
-    if (state.ofd && typeof OFD.close === 'function') OFD.close(state.ofd);
     if (fileName) state.fileName = fileName;
     hideError();
     clearSearch();
@@ -181,36 +179,9 @@
 
     try {
       showStatus('正在解析 OFD…');
-      setProgress(15);
-      let firstRendered = false;
-      let rangeActive = false;
-      let rangeDone = false;
-      const fmtSize = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
-      const ofd = await OFD.load(source, {
-        onProgress(p) {
-          if (token !== state.loadToken || !p || !p.rangeMode) return;
-          rangeActive = true;
-          if (p.phase === 'head') {
-            showStatus('正在切片加载（' + fmtSize(p.total) + '）…');
-            setProgress(10);
-          } else if (p.phase === 'complete') {
-            rangeDone = true;
-            if (firstRendered) {
-              setProgress(100, true);
-              showStatus('加载完成：' + state.pageCount + ' 页', 2000);
-            }
-          } else {
-            setProgress(Math.max(12, Math.min(99, p.percent)));
-            if (firstRendered) {
-              showStatus('边下载边展示：' + p.percent + '%（' + fmtSize(p.loaded) + ' / ' + fmtSize(p.total) + '）');
-            }
-          }
-        },
-      });
-      if (token !== state.loadToken) {
-        if (typeof OFD.close === 'function') OFD.close(ofd);
-        return false; // 已切换文件，放弃本次加载
-      }
+      setProgress(20);
+      const ofd = await OFD.load(source);
+      if (token !== state.loadToken) return false; // 已切换文件，放弃本次加载
       state.ofd = ofd;
       state.pageCount = OFD.getPageCount(ofd);
       els.numPages.textContent = '/ ' + state.pageCount;
@@ -230,7 +201,7 @@
         }
       }
 
-      if (!rangeActive) setProgress(50);
+      setProgress(50);
       showStatus('共 ' + state.pageCount + ' 页，正在渲染…');
       await buildPageSlots();
       if (token !== state.loadToken) return false;
@@ -239,16 +210,11 @@
       await syncVisiblePages();
       if (token !== state.loadToken) return false;
 
-      firstRendered = true;
       els.numPages.textContent = '/ ' + state.pageCount;
       els.pageNumber.value = '1';
       state.currentPage = 0;
-      if (!rangeActive || rangeDone) {
-        setProgress(100, true);
-        showStatus('加载完成：' + state.pageCount + ' 页', 2000);
-      } else {
-        showStatus('首屏已就绪，后台切片加载中…');
-      }
+      setProgress(100, true);
+      showStatus('加载完成：' + state.pageCount + ' 页', 2000);
       updateNavButtons();
 
       // 缩略图、目录与签名列表
