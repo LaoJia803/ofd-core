@@ -920,10 +920,89 @@ export async function readZipFromUrl(url, opts) {
     return null;
   }
   if (!headRes.ok) return null;
-  const totalSize = parseInt(headRes.headers.get("content-length") || "", 10);
+  const headLen = parseInt(headRes.headers.get("content-length") || "", 10);
   const acceptRanges = (headRes.headers.get("accept-ranges") || "").toLowerCase();
-  if (!Number.isFinite(totalSize) || totalSize <= 0) return null;
+  const headEncoding = (headRes.headers.get("content-encoding") || "").toLowerCase();
+  // 部分 CDN（如 GitHub Pages/Fastly）在 HEAD 上会返回 content-encoding: gzip，
+  // 此时 content-length 是压缩后的传输体积，并非原始文件真实大小。
+  const headCompressed = !!(headEncoding && headEncoding !== "identity");
+  if (!Number.isFinite(headLen) || headLen <= 0) return null;
   if (acceptRanges === "none") return null;
+  if (!headCompressed && headLen <= minRangeSize) return null;
+
+  const parseContentRange = (hdr) => {
+    const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec((hdr || "").trim());
+    if (!m) return null;
+    return {
+      start: parseInt(m[1], 10),
+      end: parseInt(m[2], 10),
+      total: parseInt(m[3], 10),
+    };
+  };
+
+  if (onProgress) {
+    onProgress({
+      loaded: 0,
+      total: headLen,
+      percent: 0,
+      phase: "head",
+      rangeMode: true,
+    });
+  }
+
+  // HEAD 带压缩编码时，用后缀 Range（bytes=-65557）直接取真实文件尾并从 Content-Range 读真实总大小；
+  // 否则按切片边界对齐拉取尾部（覆盖 EOCD + 最大 64 KB ZIP 注释）。
+  const TAIL_PROBE = 65557;
+  let tailStartReq;
+  let rangeHeader;
+  if (headCompressed) {
+    tailStartReq = -1;
+    rangeHeader = "bytes=-" + TAIL_PROBE;
+  } else {
+    const tailStartByte = Math.max(0, headLen - TAIL_PROBE);
+    tailStartReq = Math.floor(tailStartByte / chunkSize) * chunkSize;
+    rangeHeader = "bytes=" + tailStartReq + "-" + (headLen - 1);
+  }
+
+  let tailRes = await fetchFn(url, {
+    headers: { Range: rangeHeader },
+    signal: controller.signal,
+  });
+  if (tailRes.status === 200) {
+    // 服务端不支持 Range 直接返回了整包，直接复用本次响应避免二次请求
+    const full = new Uint8Array(await tailRes.arrayBuffer());
+    return { fallbackFull: full };
+  }
+  if (tailRes.status !== 206) return null;
+  let tailBuf = new Uint8Array(await tailRes.arrayBuffer());
+  let cr = parseContentRange(tailRes.headers.get("content-range"));
+
+  let totalSize;
+  let tailStart;
+  if (cr) {
+    totalSize = cr.total;
+    tailStart = cr.start;
+    if (tailBuf.byteLength !== cr.end - cr.start + 1) return null;
+    // 若 HEAD 未暴露 content-encoding 但 Content-Range 显示真实大小更大，说明上次拉的不是文件尾，补拉真正的文件尾
+    if (cr.end < totalSize - 1) {
+      const realStart = Math.floor(Math.max(0, totalSize - TAIL_PROBE) / chunkSize) * chunkSize;
+      tailRes = await fetchFn(url, {
+        headers: { Range: "bytes=" + realStart + "-" + (totalSize - 1) },
+        signal: controller.signal,
+      });
+      if (tailRes.status !== 206) return null;
+      tailBuf = new Uint8Array(await tailRes.arrayBuffer());
+      if (tailBuf.byteLength !== totalSize - realStart) return null;
+      tailStart = realStart;
+    }
+  } else {
+    // 跨域未暴露 Content-Range 时：若 HEAD 被压缩则无法得知真实大小，安全回退整包下载
+    if (headCompressed) return null;
+    totalSize = headLen;
+    tailStart = tailStartReq;
+    if (tailBuf.byteLength !== totalSize - tailStart) return null;
+  }
+
   if (totalSize <= minRangeSize) return null;
 
   const chunkCount = Math.ceil(totalSize / chunkSize);
@@ -961,39 +1040,28 @@ export async function readZipFromUrl(url, opts) {
       });
     },
   };
-  rs.emitProgress("head");
 
-  // 对齐到切片边界拉取尾部（覆盖 EOCD + 最大 64 KB ZIP 注释）
-  const tailStartByte = Math.max(0, totalSize - 65557);
-  const tailStartChunk = Math.floor(tailStartByte / chunkSize);
-  const alignedTailStart = tailStartChunk * chunkSize;
-  const tailRes = await fetchFn(url, {
-    headers: { Range: "bytes=" + alignedTailStart + "-" + (totalSize - 1) },
-    signal: controller.signal,
-  });
-  if (tailRes.status === 200) {
-    // 服务端不支持 Range 直接返回了整包，直接复用本次响应避免二次请求
-    const full = new Uint8Array(await tailRes.arrayBuffer());
-    return { fallbackFull: full };
-  }
-  if (tailRes.status !== 206) return null;
-  const tailBuf = new Uint8Array(await tailRes.arrayBuffer());
-  if (tailBuf.byteLength !== totalSize - alignedTailStart) return null;
-  data.set(tailBuf, alignedTailStart);
-  for (let c = tailStartChunk; c < chunkCount; c++) {
+  data.set(tailBuf, tailStart);
+  // 仅标记被 tailBuf 完整覆盖的切片，避免未对齐的后缀切片把前半截空白误标为已下载
+  const firstFullChunk = Math.ceil(tailStart / chunkSize);
+  for (let c = firstFullChunk; c < chunkCount; c++) {
     loadedChunks[c] = 1;
     rs.loadedCount++;
+    const cStart = c * chunkSize;
+    rs.loadedBytes += Math.min(totalSize, cStart + chunkSize) - cStart;
   }
-  rs.loadedBytes = tailBuf.byteLength;
   if (rs.loadedCount >= chunkCount) rs.complete = true;
   rs.emitProgress("directory");
 
-  const { cdEntries, cdSize, cdOffset } = parseZipCentralDirectory(
-    data,
-    view,
-    totalSize,
-  );
-  if (cdOffset < alignedTailStart) {
+  let cdInfo;
+  try {
+    cdInfo = parseZipCentralDirectory(data, view, totalSize);
+  } catch (e) {
+    // 尾部未找到合法 EOCD（例如代理篡改 Range 响应），安全回退整包下载再由标准路径校验
+    return null;
+  }
+  const { cdEntries, cdSize, cdOffset } = cdInfo;
+  if (cdOffset < tailStart) {
     await ensureByteRange(rs, cdOffset, cdOffset + cdSize);
   }
   const entries = parseZipEntries(data, view, cdOffset, cdEntries);

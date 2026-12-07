@@ -4,7 +4,8 @@
 更新内容：
 
 **构建与发布**
-1. 修复重发版本：重新构建全部产物并重新发布 `ofd-core` / `ofd2pdf` / `pdf2ofd` 三个 npm 包，功能与 1.0.2 一致、无行为变更。
+1. 修复重发版本：重新构建全部产物并重新发布 `ofd-core` / `ofd2pdf` / `pdf2ofd` 三个 npm 包。
+2. 修复：部分 CDN（如 GitHub Pages / Fastly）在 `HEAD` 响应上带 `content-encoding: gzip`，此时 `content-length` 是压缩后的传输体积而非文件真实大小，导致大文件无法进入切片加载；现改用后缀 Range 探测文件尾并从 `Content-Range` 读取真实总大小，远程 OFD 预览恢复正常。
 
 2026年12月07日 v.1.0.2 版本
 更新内容：
