@@ -178,7 +178,26 @@ function main(argv) {
 main(process.argv);
 `;
 
-const README = readmeFromDocs("pdf2ofd");
+const README = readmeFromDocs("pdf2ofd", {
+  pkg: "pdf2ofd",
+  tagline: {
+    zh: "PDF → OFD 转换器，保留可搜索文字、内嵌字体与位图，输出符合 GB/T 33190。",
+    en: "PDF → OFD converter keeping searchable text, embedded fonts and images; GB/T 33190 compliant output.",
+  },
+  install: "npm install pdf2ofd pdfjs-dist",
+  sections: {
+    zh: [
+      { title: "命令行", from: "命令行" },
+      { title: "代码调用", from: "代码调用" },
+      { title: "开放接口", from: "导出成员" },
+    ],
+    en: [
+      { title: "CLI", from: "CLI" },
+      { title: "From code", from: "From code" },
+      { title: "API", from: "Exports" },
+    ],
+  },
+});
 
 function main() {
   rmrf(OUT);

@@ -19,7 +19,70 @@ const PKG = {
   files: ["lib", "README.md", "LICENSE"],
 };
 
-const README = readmeFromDocs("ofd");
+const README = readmeFromDocs("ofd", {
+  pkg: "ofd-core",
+  tagline: {
+    zh: "OFD（GB/T 33190）解析与 SVG 渲染引擎，浏览器端零运行时依赖。",
+    en: "OFD (GB/T 33190) parser and SVG renderer for the browser, zero runtime dependencies.",
+  },
+  install: "npm install ofd-core",
+  sections: {
+    zh: [
+      {
+        title: "使用方式",
+        text: [
+          "浏览器：",
+          "",
+          "```html",
+          '<script src="https://unpkg.com/ofd-core/lib/ofd.min.js"></script>',
+          "<script>",
+          "  const ofd = await OFD.load('document.ofd');   // URL / File / ArrayBuffer / Uint8Array",
+          "  const svg = await OFD.renderPage(ofd, 0);     // 第 1 页 → SVG DOM 元素",
+          "  document.body.appendChild(svg);",
+          "</script>",
+          "```",
+          "",
+          "Node（≥19）：",
+          "",
+          "```js",
+          "const fs  = require('fs');",
+          "const OFD = require('ofd-core');",
+          "const ofd = await OFD.load(new Uint8Array(fs.readFileSync('a.ofd')));",
+          "const svg = await OFD.renderPageToString(ofd, 0);",
+          "```",
+        ].join("\n"),
+      },
+      { title: "开放接口", from: "公开 API" },
+    ],
+    en: [
+      {
+        title: "Usage",
+        text: [
+          "Browser:",
+          "",
+          "```html",
+          '<script src="https://unpkg.com/ofd-core/lib/ofd.min.js"></script>',
+          "<script>",
+          "  const ofd = await OFD.load('document.ofd');   // URL / File / ArrayBuffer / Uint8Array",
+          "  const svg = await OFD.renderPage(ofd, 0);     // page 1 → SVG element",
+          "  document.body.appendChild(svg);",
+          "</script>",
+          "```",
+          "",
+          "Node (≥19):",
+          "",
+          "```js",
+          "const fs  = require('fs');",
+          "const OFD = require('ofd-core');",
+          "const ofd = await OFD.load(new Uint8Array(fs.readFileSync('a.ofd')));",
+          "const svg = await OFD.renderPageToString(ofd, 0);",
+          "```",
+        ].join("\n"),
+      },
+      { title: "API", from: "Public API" },
+    ],
+  },
+});
 
 function write(rel, content) {
   const p = path.join(OUT, rel);

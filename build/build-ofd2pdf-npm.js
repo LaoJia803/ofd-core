@@ -20,7 +20,74 @@ const PKG = {
   dependencies: { "ofd-core": "^" + VERSION },
 };
 
-const README = readmeFromDocs("ofd2pdf");
+const README = readmeFromDocs("ofd2pdf", {
+  pkg: "ofd2pdf",
+  tagline: {
+    zh: "OFD → PDF 转换器，复用 ofd-core 的渲染管线，浏览器端本地完成。",
+    en: "OFD → PDF converter built on ofd-core's render pipeline, fully client-side.",
+  },
+  install: "npm install ofd2pdf ofd-core",
+  sections: {
+    zh: [
+      {
+        title: "使用方式",
+        text: [
+          "浏览器（先加载 ofd-core，再加载 ofd2pdf）：",
+          "",
+          "```html",
+          '<script src="https://unpkg.com/ofd-core/lib/ofd.min.js"></script>',
+          '<script src="https://unpkg.com/ofd2pdf/lib/ofd2pdf.min.js"></script>',
+          "<script>",
+          "  const ofd = await OFD.load('document.ofd');",
+          "  const pdf = await TOPDF.ofdToPdf(ofd);",
+          "</script>",
+          "```",
+          "",
+          "Node：",
+          "",
+          "```js",
+          "const fs   = require('fs');",
+          "const OFD  = require('ofd-core');",
+          "const TOPDF = require('ofd2pdf');",
+          "const ofd  = await OFD.load('document.ofd');",
+          "const pdf  = await TOPDF.ofdToPdf(ofd);",
+          "fs.writeFileSync('document.pdf', pdf);",
+          "```",
+        ].join("\n"),
+      },
+      { title: "开放接口", from: "公开 API" },
+    ],
+    en: [
+      {
+        title: "Usage",
+        text: [
+          "Browser (load ofd-core first):",
+          "",
+          "```html",
+          '<script src="https://unpkg.com/ofd-core/lib/ofd.min.js"></script>',
+          '<script src="https://unpkg.com/ofd2pdf/lib/ofd2pdf.min.js"></script>',
+          "<script>",
+          "  const ofd = await OFD.load('document.ofd');",
+          "  const pdf = await TOPDF.ofdToPdf(ofd);",
+          "</script>",
+          "```",
+          "",
+          "Node:",
+          "",
+          "```js",
+          "const fs    = require('fs');",
+          "const OFD   = require('ofd-core');",
+          "const TOPDF = require('ofd2pdf');",
+          "const ofd   = await OFD.load('document.ofd');",
+          "const pdf   = await TOPDF.ofdToPdf(ofd);",
+          "fs.writeFileSync('document.pdf', pdf);",
+          "```",
+        ].join("\n"),
+      },
+      { title: "API", from: "Public API" },
+    ],
+  },
+});
 
 function write(rel, content) {
   const p = path.join(OUT, rel);

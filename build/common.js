@@ -265,15 +265,81 @@ function ensureFontDir() {
   return fontDir;
 }
 
-// npm 包 README：直接取 docs/ 下同名文档的中英文两版（中文在前，分隔线后英文）。
-// 文档内无相对链接，可原样进包；去掉 BOM，否则会出现在 npm 页首行。
-function readmeFromDocs(name) {
+// npm 包 README 组装：只保留「安装 → 使用方式 → 开放接口」，中文在前、English 在后。
+// 正文从 docs/ 同名文档按二级标题截取（文档仍是唯一事实来源），截取段的原标题换成
+// README 里更短的小标题，段内标题整体降一级挂到小标题之下。
+// 代码块里的 "#"（CLI 输出注释）不是标题，按围栏状态跳过。
+function demoteHeadings(md) {
+  let inFence = false;
+  return md
+    .split("\n")
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      return !inFence && /^#{1,5} /.test(line) ? "#" + line : line;
+    })
+    .join("\n");
+}
+
+// 按二级标题取章节正文（不含标题行）；前缀匹配，便于中英文标题各取各的
+function extractSection(md, title) {
+  const out = [];
+  let keep = false;
+  let matched = false;
+  let inFence = false;
+  for (const line of md.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    const h = !inFence && /^## (.+)$/.exec(line);
+    if (h) {
+      keep = !matched && h[1].startsWith(title);
+      if (keep) matched = true;
+      continue;
+    }
+    if (keep) out.push(line);
+  }
+  if (!matched) throw new Error("文档中找不到章节：" + title);
+  return out.join("\n").trim();
+}
+
+// meta: {
+//   pkg, tagline:{zh,en}, install,
+//   sections:{ zh:[{title, from | text}], en:[...] }   from=文档章节标题，text=内联正文
+// }
+function readmeFromDocs(name, meta) {
   const read = (suffix) => {
     const file = path.join(ROOT, "docs", name + suffix);
     if (!fs.existsSync(file)) throw new Error("缺少文档 " + file);
+    // 去掉 BOM，否则会出现在 npm 页首行
     return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").trim();
   };
-  return read(".zh-cn.md") + "\n\n---\n\n" + read(".md") + "\n";
+  const m = meta || {};
+  const pkg = m.pkg || name;
+
+  const langBlock = (lang) =>
+    m.sections[lang]
+      .map((s) => {
+        const body =
+          s.text != null
+            ? s.text
+            : demoteHeadings(extractSection(read(lang === "zh" ? ".zh-cn.md" : ".md"), s.from));
+        return "### " + s.title + "\n\n" + body;
+      })
+      .join("\n\n");
+
+  return (
+    [
+      "# " + pkg,
+      m.tagline.zh,
+      m.tagline.en,
+      "```bash\n" + m.install + "\n```",
+      "## 中文",
+      langBlock("zh"),
+      "## English",
+      langBlock("en"),
+    ].join("\n\n") + "\n"
+  );
 }
 
 module.exports = {
