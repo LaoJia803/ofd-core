@@ -22,6 +22,28 @@
     border: 1px solid #e5e7eb; border-radius: 4px; padding: 2px 8px;
     font-variant-numeric: tabular-nums;
   }
+  .runbar {
+    display: flex; align-items: stretch; gap: 18px; flex-wrap: wrap;
+    background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 14px 16px;
+  }
+  .btn {
+    align-self: center; appearance: none; border: 0; border-radius: 6px;
+    background: #0b57d0; color: #fff; font-size: 14px; font-weight: 600;
+    padding: 10px 26px; cursor: pointer; letter-spacing: .3px;
+  }
+  .btn:hover { background: #0a4bb8; }
+  .btn:disabled { background: #9db7e8; cursor: default; }
+  .btn.ghost { background: #fff; color: #0b57d0; border: 1px solid #0b57d0; }
+  .btn.ghost:hover { background: #f0f6ff; }
+  .btn.ghost:disabled { color: #9db7e8; border-color: #9db7e8; background: #fff; }
+  .gauge { min-width: 128px; }
+  .gauge .k { font-size: 12px; color: #6b7280; }
+  .gauge .v {
+    font-size: 22px; font-weight: 600; color: #0b57d0;
+    font-variant-numeric: tabular-nums; line-height: 1.25;
+  }
+  .gauge .v small { font-size: 12px; font-weight: 400; color: #6b7280; margin-left: 3px; }
+  .gauge .n { font-size: 12px; color: #9ca3af; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(178px, 1fr)); gap: 10px; margin: 18px 0; }
   .card {
     background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 12px 14px;
@@ -49,6 +71,8 @@
   tbody td { border-bottom: 1px solid #f1f3f5; }
   tbody tr:last-child td { border-bottom: 0; }
   tbody tr:hover td { background: #fafcff; }
+  tbody tr.running td { background: #f0f6ff; }
+  tbody tr.failed td { color: #b91c1c; }
   .name { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
   .dim { color: #9ca3af; }
   .hot { color: #c2410c; font-weight: 600; }
@@ -74,15 +98,41 @@
 <div class="wrap">
   <header>
     <h1>OFD 解析速度实测</h1>
-    <div class="sub">本引擎冷路径耗时：ZIP 解压、XML 解析、页面对象模型、SVG 生成。每个样本重复 5 次取中位数。</div>
+    <div class="sub">本引擎冷路径耗时：ZIP 解压、XML 解析、页面对象模型、SVG 生成。点击「开始解析」在本机浏览器逐样本实测，边测边出结果；也可点「上传文件解析」实测自己的 .ofd 文件。</div>
     <div class="tags">
-      <span class="tag" id="tagEnv">Node</span>
+      <span class="tag" id="tagEnv">浏览器</span>
       <span class="tag" id="tagCount">样本</span>
-      <span class="tag">5 次中位数</span>
+      <span class="tag">单次实时测量</span>
       <span class="tag">冷路径，无缓存</span>
       <span class="tag">渲染 = SVG 字符串</span>
     </div>
   </header>
+
+  <div class="runbar">
+    <button class="btn" id="btnRun">开始解析</button>
+    <button class="btn ghost" id="btnUpload">上传文件解析</button>
+    <input type="file" id="fileInput" accept=".ofd" hidden>
+    <div class="gauge">
+      <div class="k">实时解析速度</div>
+      <div class="v" id="gSpeed">—<small>MB/s</small></div>
+      <div class="n" id="gSpeedN">累计吞吐，随解析实时刷新</div>
+    </div>
+    <div class="gauge">
+      <div class="k">实时页速</div>
+      <div class="v" id="gPages">—<small>页/s</small></div>
+      <div class="n">加载 + 解析 + SVG 合成</div>
+    </div>
+    <div class="gauge">
+      <div class="k">进度</div>
+      <div class="v" id="gProg">0 <small>/ 0</small></div>
+      <div class="n" id="gStage">点击「开始解析」实测</div>
+    </div>
+    <div class="gauge">
+      <div class="k">已用时</div>
+      <div class="v" id="gTime">—</div>
+      <div class="n" id="gTimeN">全部样本墙钟时间</div>
+    </div>
+  </div>
 
   <div class="cards" id="cards"></div>
 
@@ -129,10 +179,11 @@
       <div class="note">
         <h3>测量方式</h3>
         <ul>
+          <li>点击「开始解析」逐样本实测一次，结果即时填入表格，可反复测量。</li>
+          <li>「上传文件解析」与样本走同一套指标与流程，结果追加进表格，重测样本时保留。</li>
           <li>每个指标都使用全新的文档实例，避免 SVG 缓存和页面解析缓存混入。</li>
-          <li>每个样本独立跑 5 次，取中位数，降低 JIT 与系统抖动影响。</li>
-          <li>Node 环境不涉及 DOM 挂载、字体栅格化和浏览器绘制，因此数字低于浏览器里的完整渲染。</li>
-          <li>样本来自 <code>test/ofdFile/</code>，覆盖国标结构样例、发票、大页数文档与文字密集型文档。</li>
+          <li>浏览器实测，SVG 以字符串生成、不挂 DOM；数字含浏览器 JS 引擎与主线程调度影响。</li>
+          <li>样本取自 <code>test/ofdFile/samples.json</code>，覆盖国标结构样例、发票、大页数文档与文字密集型文档。</li>
         </ul>
       </div>
     </div>
@@ -140,73 +191,71 @@
 
   <section>
     <h2>结论</h2>
-    <div class="concl" id="concl"></div>
+    <div class="concl" id="concl"><p class="dim">点击「开始解析」，全部样本测完后自动汇总。</p></div>
   </section>
 
   <footer id="foot"></footer>
 </div>
 
+<script src="../build/ofd/ofd.js"></script>
 <script>
-const DATA = [
-  { name: "2.ofd", bytes: 4278691, pages: 89, objects: 5879, loadMs: 2.08, parseAllMs: 86.97, firstMs: 9.34, allMs: 265.53 },
-  { name: "6.1.001 Entry全部不压缩.ofd", bytes: 865405, pages: 2, objects: 69, loadMs: 0.44, parseAllMs: 1.28, firstMs: 34.77, allMs: 39.43 },
-  { name: "6.1.002 Entry全部压缩.ofd", bytes: 721210, pages: 2, objects: 69, loadMs: 0.91, parseAllMs: 1.37, firstMs: 42.99, allMs: 44.66 },
-  { name: "6.1.003 Entry合理压缩.ofd", bytes: 748482, pages: 2, objects: 69, loadMs: 0.82, parseAllMs: 1.70, firstMs: 35.62, allMs: 39.21 },
-  { name: "6.1.004 Entry不合理压缩.ofd", bytes: 847687, pages: 2, objects: 69, loadMs: 0.38, parseAllMs: 0.96, firstMs: 34.09, allMs: 36.86 },
-  { name: "6.1.005 OFD和Document在ZIP流后部.ofd", bytes: 748470, pages: 2, objects: 69, loadMs: 0.85, parseAllMs: 1.63, firstMs: 33.74, allMs: 44.38 },
-  { name: "6.2.001 正常文件结构-导出注释.ofd", bytes: 4832, pages: 2, objects: 0, loadMs: 0.69, parseAllMs: 0.88, firstMs: 0.70, allMs: 0.91 },
-  { name: "6.2.001 正常文件结构.ofd", bytes: 723414, pages: 2, objects: 69, loadMs: 1.19, parseAllMs: 2.02, firstMs: 36.74, allMs: 45.48 },
-  { name: "6.2.002 平行结构文件.ofd", bytes: 719475, pages: 2, objects: 69, loadMs: 1.06, parseAllMs: 1.65, firstMs: 35.11, allMs: 42.00 },
-  { name: "6.2.003 使用相对路径.ofd", bytes: 720454, pages: 2, objects: 69, loadMs: 0.78, parseAllMs: 1.68, firstMs: 34.52, allMs: 39.97 },
-  { name: "6.2.004_1 文件目录结构与推荐的不符.ofd", bytes: 720379, pages: 2, objects: 69, loadMs: 0.71, parseAllMs: 1.87, firstMs: 33.31, allMs: 37.29 },
-  { name: "6.2.004_2 路径中含有空格.ofd", bytes: 720363, pages: 2, objects: 69, loadMs: 1.04, parseAllMs: 1.84, firstMs: 36.52, allMs: 39.20 },
-  { name: "6.2.004_3 路径中含有转义字符.ofd", bytes: 720384, pages: 2, objects: 69, loadMs: 0.64, parseAllMs: 1.35, firstMs: 34.16, allMs: 39.08 },
-  { name: "6.2.005 文件目录结构乱序.ofd", bytes: 720436, pages: 2, objects: 69, loadMs: 0.87, parseAllMs: 1.49, firstMs: 35.18, allMs: 40.14 },
-  { name: "6.2.006 各级目录下有无用内容.ofd", bytes: 1533892, pages: 2, objects: 69, loadMs: 0.81, parseAllMs: 1.47, firstMs: 35.86, allMs: 40.28 },
-  { name: "999.ofd", bytes: 29752, pages: 5, objects: 561, loadMs: 8.85, parseAllMs: 11.54, firstMs: 7.33, allMs: 20.83 },
-  { name: "compressed.tracemonkey-pldi-09.ofd", bytes: 875625, pages: 14, objects: 2970, loadMs: 2.93, parseAllMs: 50.50, firstMs: 6.76, allMs: 113.63 },
-  { name: "h.ofd", bytes: 73148, pages: 5, objects: 78, loadMs: 3.24, parseAllMs: 4.11, firstMs: 3.51, allMs: 4.94 },
-  { name: "n.ofd", bytes: 39835, pages: 2, objects: 22, loadMs: 2.62, parseAllMs: 2.62, firstMs: 2.85, allMs: 3.42 },
-  { name: "sk-compressed.tracemonkey-pldi-09.ofd", bytes: 911662, pages: 14, objects: 2967, loadMs: 10.86, parseAllMs: 52.59, firstMs: 16.80, allMs: 122.00 }
-];
-
-const META = { generatedAt: "2026-11-13", node: "v24.9.0", repeats: 5 };
-
-DATA.forEach((d) => {
-  d.parseRate = d.parseAllMs > 0 ? (d.bytes / 1048576) / (d.parseAllMs / 1000) : 0;
-  d.renderRate = d.allMs > 0 ? d.pages / (d.allMs / 1000) : 0;
-  d.perPage = d.pages > 0 ? d.allMs / d.pages : 0;
-});
-
+const $ = (id) => document.getElementById(id);
 const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : (n / 1024).toFixed(0) + " KB";
 const fmtMs = (n) => n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// 让出主线程刷新界面：后台标签页的 setTimeout 会被节流到秒级甚至分钟级，
+// 用 MessageChannel 定时器不受节流，实测循环才不会被拖慢。
+const mc = new MessageChannel();
+let mcCb = null;
+mc.port1.onmessage = () => { const cb = mcCb; mcCb = null; if (cb) cb(); };
+const yieldSoon = () => new Promise((r) => { mcCb = r; mc.port2.postMessage(0); });
+let lastYield = 0;
+async function tick() {
+  const now = performance.now();
+  if (now - lastYield < 120) return;   // 约 8 次/秒的刷新足够"实时"
+  lastYield = now;
+  await yieldSoon();
+}
 
+let DATA = [];          // 表格行（样本 + 上传文件）
+let NAMES = [];         // 样本清单
+let uploads = [];       // 上传文件的实测行，重跑样本时保留
 let sortKey = "bytes", sortAsc = false;
+let running = false;
 
+// ==================== 表格 ====================
 function renderTable() {
+  const done = DATA.filter((d) => d.parseAllMs != null && !d.error);
   const rows = [...DATA].sort((a, b) => {
     const x = a[sortKey], y = b[sortKey];
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;   // 未测/失败的排在后面
+    if (y == null) return -1;
     const r = typeof x === "string" ? x.localeCompare(y, "zh-CN") : x - y;
     return sortAsc ? r : -r;
   });
-  const maxParse = Math.max(...DATA.map((d) => d.parseAllMs));
+  const maxParse = done.length ? Math.max(...done.map((d) => d.parseAllMs)) : 0;
   const tbody = document.querySelector("#tbl tbody");
   tbody.innerHTML = rows.map((d) => {
-    const pct = Math.max(1, Math.round(d.parseAllMs / maxParse * 100));
-    return `<tr>
-      <td class="name" title="${esc(d.name)}">${esc(d.name)}</td>
+    const cls = d.error ? "failed" : d.running ? "running" : "";
+    const cells = d.error
+      ? `<td class="name" title="${esc(d.name)}">${esc(d.name)}</td><td colspan="10" style="text-align:left">解析失败：${esc(d.error)}</td>`
+      : d.parseAllMs == null
+        ? `<td class="name" title="${esc(d.name)}">${esc(d.name)}</td>` +
+          `<td>${d.bytes != null ? fmtBytes(d.bytes) : "—"}</td>` +
+          Array(9).fill('<td class="dim">—</td>').join("")
+        : `<td class="name" title="${esc(d.name)}">${esc(d.name)}</td>
       <td>${fmtBytes(d.bytes)}</td>
       <td>${d.pages}</td>
       <td class="dim">${d.objects}</td>
       <td>${d.loadMs.toFixed(2)}</td>
       <td>${fmtMs(d.parseAllMs)}</td>
-      <td><span class="cell-bar"><span class="bar"><i style="width:${pct}%"></i></span><span>${fmtMs(d.parseAllMs)} ms</span></span></td>
+      <td><span class="cell-bar"><span class="bar"><i style="width:${Math.max(1, Math.round(d.parseAllMs / maxParse * 100))}%"></i></span><span>${fmtMs(d.parseAllMs)} ms</span></span></td>
       <td>${fmtMs(d.firstMs)}</td>
       <td>${fmtMs(d.allMs)}</td>
       <td>${d.parseRate.toFixed(1)} MB/s</td>
-      <td>${d.perPage.toFixed(1)} ms/页</td>
-    </tr>`;
+      <td>${d.perPage.toFixed(1)} ms/页</td>`;
+    return `<tr class="${cls}">${cells}</tr>`;
   }).join("");
   document.querySelectorAll("#tbl thead th").forEach((th) => {
     th.classList.toggle("sorted", th.dataset.key === sortKey);
@@ -215,36 +264,223 @@ function renderTable() {
 }
 
 function renderCards() {
-  const totalPages = DATA.reduce((n, d) => n + d.pages, 0);
-  const totalBytes = DATA.reduce((n, d) => n + d.bytes, 0);
-  const totalParse = DATA.reduce((n, d) => n + d.parseAllMs, 0);
-  const big = DATA.find((d) => d.name === "2.ofd");
-  const invoice = DATA.find((d) => d.name === "999.ofd");
-  const smallest = Math.min(...DATA.map((d) => d.parseAllMs));
+  const done = DATA.filter((d) => d.parseAllMs != null && !d.error);
+  if (!done.length) { $("cards").innerHTML = ""; return; }
+  const totalPages = done.reduce((n, d) => n + d.pages, 0);
+  const totalBytes = done.reduce((n, d) => n + d.bytes, 0);
+  const totalParse = done.reduce((n, d) => n + d.parseAllMs, 0);
+  const big = done.find((d) => d.name === "2.ofd");
+  const invoice = done.find((d) => d.name === "999.ofd");
+  const smallest = Math.min(...done.map((d) => d.parseAllMs));
   const cards = [
-    { k: "样本 / 总页数", v: `${DATA.length} <small>个</small>`, n: `${totalPages} 页 · ${fmtBytes(totalBytes)}` },
+    { k: "样本 / 总页数", v: `${done.length} <small>个</small>`, n: `${totalPages} 页 · ${fmtBytes(totalBytes)}` },
     { k: "解析吞吐（加权）", v: `${(totalBytes / 1048576 / (totalParse / 1000)).toFixed(0)} <small>MB/s</small>`, n: `总解析耗时 ${totalParse.toFixed(0)} ms` },
-    { k: "大文档 2.ofd", v: `${big.parseAllMs.toFixed(0)} <small>ms</small>`, n: `4.2 MB · 89 页` },
-    { k: "首屏（2.ofd）", v: `${big.firstMs.toFixed(1)} <small>ms</small>`, n: `只解析并渲染第 1 页` },
-    { k: "最小解析耗时", v: `${smallest.toFixed(2)} <small>ms</small>`, n: "空内容国标样例" },
-    { k: "999.ofd", v: `${invoice.parseAllMs.toFixed(1)} <small>ms</small>`, n: `5 页 · 首屏 ${invoice.firstMs.toFixed(1)} ms` }
-  ];
-  document.getElementById("cards").innerHTML = cards.map((c) =>
+    big && { k: "大文档 2.ofd", v: `${big.parseAllMs.toFixed(0)} <small>ms</small>`, n: `${fmtBytes(big.bytes)} · ${big.pages} 页` },
+    big && { k: "首屏（2.ofd）", v: `${big.firstMs.toFixed(1)} <small>ms</small>`, n: "只解析并渲染第 1 页" },
+    { k: "最小解析耗时", v: `${smallest.toFixed(2)} <small>ms</small>`, n: "本次实测最小样本" },
+    invoice && { k: "999.ofd", v: `${invoice.parseAllMs.toFixed(1)} <small>ms</small>`, n: `${invoice.pages} 页 · 首屏 ${invoice.firstMs.toFixed(1)} ms` }
+  ].filter(Boolean);
+  $("cards").innerHTML = cards.map((c) =>
     `<div class="card"><div class="k">${c.k}</div><div class="v">${c.v}</div><div class="n">${c.n}</div></div>`
   ).join("");
 }
 
 function renderConcl() {
-  const big = DATA.find((d) => d.name === "2.ofd");
-  const doc = DATA.find((d) => d.name === "6.1.003 Entry合理压缩.ofd");
-  const text = DATA.find((d) => d.name === "compressed.tracemonkey-pldi-09.ofd");
-  document.getElementById("concl").innerHTML = `
-    <p>解析本身是轻量阶段：4.2 MB / 89 页的文档，加载 <b>${big.loadMs.toFixed(2)} ms</b>、全页对象模型 <b>${big.parseAllMs.toFixed(0)} ms</b>；百 KB 以内的文档，加载 + 解析在 <b>2-12 ms</b> 量级。</p>
+  const done = DATA.filter((d) => d.parseAllMs != null && !d.error);
+  const big = done.find((d) => d.name === "2.ofd");
+  const doc = done.find((d) => d.name === "6.1.003 Entry合理压缩.ofd");
+  const text = done.find((d) => d.name === "compressed.tracemonkey-pldi-09.ofd");
+  if (!big || !doc || !text) {
+    $("concl").innerHTML = '<p class="dim">样本未全部测完（或已失败），暂不汇总。</p>';
+    return;
+  }
+  $("concl").innerHTML = `
+    <p>解析本身是轻量阶段：${fmtBytes(big.bytes)} / ${big.pages} 页的文档，加载 <b>${big.loadMs.toFixed(2)} ms</b>、全页对象模型 <b>${big.parseAllMs.toFixed(0)} ms</b>；百 KB 以内的文档，加载 + 解析在 <b>2-12 ms</b> 量级。</p>
     <p>首屏只看第一页：大文档 <b>${big.firstMs.toFixed(1)} ms</b>，文字密集型文档 <b>${text.firstMs.toFixed(1)} ms</b>，不需要等待整册解析。</p>
     <p>耗时大头在 SVG 生成：国标样例单页输出约 1.4 MB SVG，两页全文档约 <b>${doc.allMs.toFixed(0)} ms</b>；解析只占其中的 <b>${Math.round(doc.parseAllMs / doc.allMs * 100)}%</b>。</p>
-    <p>按页平均，2.ofd 全文档 <b>${big.perPage.toFixed(1)} ms/页</b>，文字密集型的 tracemonkey <b>${(text.allMs / text.pages).toFixed(1)} ms/页</b>。</p>
+    <p>按页平均，2.ofd 全文档 <b>${big.perPage.toFixed(1)} ms/页</b>，文字密集型的 tracemonkey <b>${text.perPage.toFixed(1)} ms/页</b>。</p>
   `;
 }
+
+// ==================== 实时仪表 ====================
+// 累计吞吐 =（已完成样本字节 + 当前解析阶段进度折算）÷（已完成解析耗时 + 当前解析耗时）
+// 与表内「解析吞吐」同一口径（加载 + 全页对象模型），逐页刷新实现"实时"。
+let doneBytes = 0, doneParseMs = 0, donePages = 0, doneAllMs = 0;
+
+const STAGE_LABEL = { load: "加载", parse: "页面解析", all: "全文档", done: "完成" };
+
+function updateGauges(cur) {
+  // cur: { name, stage: load|parse|all|done, bytes, pages, pagesDone, liveParseMs, liveAllMs }
+  const liveBytes = cur && cur.stage === "parse"
+    ? doneBytes + (cur.bytes || 0) * (cur.pagesDone / Math.max(1, cur.pages))
+    : doneBytes;
+  const liveParseMs = doneParseMs + (cur && cur.stage === "parse" ? cur.liveParseMs : 0);
+  if (liveParseMs > 0) {
+    $("gSpeed").innerHTML = `${(liveBytes / 1048576 / (liveParseMs / 1000)).toFixed(0)}<small>MB/s</small>`;
+  }
+  const livePages = donePages + (cur && cur.stage === "all" ? cur.pagesDone : 0);
+  const liveAllMs = doneAllMs + (cur && cur.stage === "all" ? cur.liveAllMs : 0);
+  if (liveAllMs > 0) {
+    $("gPages").innerHTML = `${(livePages / (liveAllMs / 1000)).toFixed(1)}<small>页/s</small>`;
+  }
+  if (cur) {
+    $("gProg").innerHTML = `${cur.index + 1} <small>/ ${NAMES.length}</small>`;
+    $("gStage").textContent = `${cur.name} · ${STAGE_LABEL[cur.stage] || cur.stage}` +
+      ((cur.stage === "parse" || cur.stage === "all") ? ` ${cur.pagesDone}/${cur.pages} 页` : "");
+    $("gTime").textContent = ((performance.now() - runStart) / 1000).toFixed(1) + " s";
+  }
+}
+
+// ==================== 测量 ====================
+// 四个指标各自全新文档实例，口径见「口径说明」
+async function measure(bytes, onPage) {
+  const out = {};
+
+  let t = performance.now();
+  let ofd = await OFD.load(bytes);
+  out.loadMs = performance.now() - t;
+  out.pages = OFD.getPageCount(ofd);
+
+  t = performance.now();
+  ofd = await OFD.load(bytes);
+  out.objects = 0;
+  for (let p = 0; p < out.pages; p++) {
+    const pg = await OFD._internals.parsePage(ofd.document.pages[p].baseLoc, ofd.zip);
+    for (const l of pg.layers) out.objects += l.objects.length;
+    await onPage("parse", p + 1, out.pages, performance.now() - t);
+  }
+  out.parseAllMs = performance.now() - t;
+
+  t = performance.now();
+  ofd = await OFD.load(bytes);
+  await OFD.renderPageToString(ofd, 0);
+  out.firstMs = performance.now() - t;
+
+  t = performance.now();
+  ofd = await OFD.load(bytes);
+  for (let p = 0; p < out.pages; p++) {
+    await OFD.renderPageToString(ofd, p);
+    await onPage("all", p + 1, out.pages, performance.now() - t);
+  }
+  out.allMs = performance.now() - t;
+
+  out.parseRate = out.parseAllMs > 0 ? (bytes.byteLength / 1048576) / (out.parseAllMs / 1000) : 0;
+  out.perPage = out.pages > 0 ? out.allMs / out.pages : 0;
+  return out;
+}
+
+let runStart = 0;
+
+// 单行实测：样本与上传文件共用
+async function measureRow(row, bytes, index) {
+  row.running = true;
+  renderTable();
+  try {
+    row.bytes = bytes.byteLength;
+    updateGauges({ index, name: row.name, stage: "load", pagesDone: 0, pages: 0 });
+    const onPage = async (stage, pagesDone, pages, liveMs) => {
+      updateGauges({
+        index, name: row.name, stage, bytes: row.bytes, pages, pagesDone,
+        liveParseMs: stage === "parse" ? liveMs : 0,
+        liveAllMs: stage === "all" ? liveMs : 0,
+      });
+      await tick();   // 让出主线程，仪表才能实时刷新
+    };
+    const m = await measure(bytes, onPage);
+    Object.assign(row, m);
+    row.running = false;
+
+    doneBytes += row.bytes;
+    doneParseMs += row.parseAllMs;
+    donePages += row.pages;
+    doneAllMs += row.allMs;
+    updateGauges({ index, name: row.name, stage: "done", pagesDone: 0, pages: 0 });
+  } catch (e) {
+    row.running = false;
+    row.error = (e && e.message) || String(e);
+  }
+  renderTable();
+  renderCards();
+}
+
+async function run() {
+  if (running) return;
+  running = true;
+  $("btnRun").disabled = true;
+  $("btnUpload").disabled = true;
+  $("btnRun").textContent = "解析中…";
+  $("concl").innerHTML = '<p class="dim">解析中，全部样本测完后自动汇总。</p>';
+
+  doneBytes = doneParseMs = donePages = doneAllMs = 0;
+  DATA = NAMES.map((name) => ({ name })).concat(uploads);
+  renderTable();
+
+  runStart = performance.now();
+  for (let i = 0; i < NAMES.length; i++) {
+    const name = NAMES[i];
+    const row = DATA[i];
+    try {
+      const res = await fetch("ofdFile/" + encodeURIComponent(name).replace(/%2F/gi, "/"));
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      await measureRow(row, bytes, i);
+    } catch (e) {
+      row.error = (e && e.message) || String(e);
+      renderTable();
+    }
+    await yieldSoon();
+  }
+
+  $("gStage").textContent = "全部完成";
+  $("gTimeN").textContent = "全部样本墙钟时间";
+  $("btnRun").disabled = false;
+  $("btnUpload").disabled = false;
+  $("btnRun").textContent = "重新解析";
+  $("foot").textContent =
+    `实测于 ${new Date().toLocaleString("zh-CN")} · ${$("tagEnv").textContent} · 每指标全新文档实例 · 渲染为 SVG 字符串生成，不含 DOM 挂载与浏览器绘制`;
+  renderConcl();
+  running = false;
+}
+
+// 上传本地 .ofd：同一套四指标实测，结果进表格（保留到刷新页面）
+async function uploadParse(file) {
+  if (running) return;
+  running = true;
+  $("btnRun").disabled = true;
+  $("btnUpload").disabled = true;
+  $("concl").innerHTML = '<p class="dim">解析中，全部样本测完后自动汇总。</p>';
+
+  const row = { name: file.name };
+  uploads.push(row);
+  DATA.push(row);
+
+  runStart = performance.now();
+  let bytes;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+    await measureRow(row, bytes, DATA.length - 1);
+  } catch (e) {
+    row.error = (e && e.message) || String(e);
+    renderTable();
+  }
+
+  $("gStage").textContent = row.error ? "解析失败" : "解析完成：" + row.name;
+  $("btnRun").disabled = false;
+  $("btnUpload").disabled = false;
+  $("foot").textContent =
+    `实测于 ${new Date().toLocaleString("zh-CN")} · ${$("tagEnv").textContent} · 每指标全新文档实例 · 渲染为 SVG 字符串生成，不含 DOM 挂载与浏览器绘制`;
+  renderConcl();
+  running = false;
+}
+
+// ==================== 初始化 ====================
+$("btnRun").addEventListener("click", run);
+$("btnUpload").addEventListener("click", () => $("fileInput").click());
+$("fileInput").addEventListener("change", () => {
+  const f = $("fileInput").files && $("fileInput").files[0];
+  $("fileInput").value = "";
+  if (f) uploadParse(f);
+});
 
 document.querySelectorAll("#tbl thead th").forEach((th) => {
   th.addEventListener("click", () => {
@@ -255,13 +491,22 @@ document.querySelectorAll("#tbl thead th").forEach((th) => {
   });
 });
 
-document.getElementById("tagEnv").textContent = `Node ${META.node}`;
-document.getElementById("tagCount").textContent = `${DATA.length} 个样本`;
-document.getElementById("foot").textContent = `生成于 ${META.generatedAt} · 每指标 ${META.repeats} 次中位数 · 渲染为 SVG 字符串生成，不含 DOM 挂载与浏览器绘制`;
+$("tagEnv").textContent = /Chrome\/(\d+)/.exec(navigator.userAgent)
+  ? "Chrome " + /Chrome\/(\d+)/.exec(navigator.userAgent)[1]
+  : /Firefox\/(\d+)/.exec(navigator.userAgent)
+    ? "Firefox " + /Firefox\/(\d+)/.exec(navigator.userAgent)[1]
+    : /Edg\/(\d+)/.exec(navigator.userAgent)
+      ? "Edge " + /Edg\/(\d+)/.exec(navigator.userAgent)[1]
+      : "浏览器";
 
-renderCards();
-renderTable();
-renderConcl();
+(async function init() {
+  const res = await fetch("ofdFile/samples.json");
+  NAMES = await res.json();
+  $("tagCount").textContent = `${NAMES.length} 个样本`;
+  $("gProg").innerHTML = `0 <small>/ ${NAMES.length}</small>`;
+  DATA = NAMES.map((name) => ({ name }));
+  renderTable();
+})();
 </script>
 </body>
 </html>
