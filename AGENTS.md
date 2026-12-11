@@ -11,13 +11,13 @@
 | `ofd/` | 引擎核心：OFD 解析、页面排版渲染为 SVG、签名与签章校验 |
 | `ofd2pdf/` | OFD → PDF：逐页取 `ofd.js` 的 SVG 输出，再映射为手写 PDF 内容流 |
 | `pdf2ofd/` | PDF → OFD（beta）：基于 pdfjs-dist 的 Node 转换器 |
-| `web/` | 预览器界面（viewer.html / viewer.js / viewer.css） |
+| `web/` | 预览器界面（viewer.html / viewer.js / viewer.css / images/） |
 | `build/` | esbuild 构建脚本与产物（产物目录，不手改） |
 | `docs/` | 各模块中英文文档，成对维护 |
 | `test/` | 示例页面与 `test/ofdFile/` 下的 OFD 样例（含国标合规样例） |
 | `font/` | 外部字体目录，存放未内嵌字体的回退字体文件 |
 
-- 源码是唯一真实来源。`build/`、`dist/` 下的文件都是生成物，改逻辑必须改 `ofd/`、`ofd2pdf/`、`pdf2ofd/`、`web/` 后重新构建。
+- 源码是唯一真实来源。`build/<模块>/` 与 `dist/` 下的文件都是生成物（`build/*.js` 是脚本，不是产物），改逻辑必须改 `ofd/`、`ofd2pdf/`、`pdf2ofd/`、`web/` 后重新构建。
 - `ofd/`、`ofd2pdf/`、`pdf2ofd/` 源码为 ESM；`build/*.js` 为 CommonJS。两边风格不要混。
 - 构建产物走 IIFE + `globalThis` 挂 API，Node 侧依赖（如 `zlib`、`ofd.js`）由构建脚本的收尾段注入，不要写进源码。
 
@@ -30,9 +30,12 @@ npm run build:ofd2pdf       # ofd2pdf/    → build/ofd2pdf/
 npm run build:pdf2ofd       # pdf2ofd/    → build/pdf2ofd/
 npm run build:viewer        # web/        → build/viewer/
 npm run build:zips          # 三个模块产物各自打 zip → dist/<版本号>/<模块>.zip
-npm run build:all           # 以上四个全构建
-npm run build:npm           # 构建 + npm 包形态产物
+npm run build:all           # 全量打包：四个模块构建 + 发行 zip + 三个 npm 包
+npm run build:npm           # 同 build:all（保留的旧命令名）
 ```
+
+- 发行目录分两层：`dist/<版本号>/` 放浏览器发行压缩包（`ofd.zip` / `ofd2pdf.zip` / `pdf2ofd.zip` / `ofd-viewer-<版本号>-dist.zip`），npm 包形态产物放 `dist/<版本号>/npm/<模块>/`。
+- `build/build-zips.js` 默认先构建再打包，加 `--no-build` 则复用 `build/<模块>/` 已有产物（`build:all` 用它避免重复构建）。
 
 - 只改了一个模块就只跑对应 `build:<模块>`，不要顺手跑全量构建。
 - Windows PowerShell 下命令分隔用 `;`，不要用 `&&`。

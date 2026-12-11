@@ -8,9 +8,11 @@
 //   本包只负责组装自身代码 + 转换器自身的元信息。
 const fs = require("fs");
 const path = require("path");
-const { ROOT, BUILD, DIST, VERSION, rmrf, walkFiles, md5, readmeFromDocs } = require("./common");
+const { ROOT, BUILD, DIST, NPM_DIST, VERSION, rmrf, walkFiles, md5, readmeFromDocs } = require("./common");
 
-const OUT = path.join(DIST, VERSION, "pdf2ofd");
+const OUT = path.join(NPM_DIST, "pdf2ofd");
+// 旧布局（dist/<版本号>/pdf2ofd/）与发行 zip 混在同一层，留着容易被误发布。
+const LEGACY = path.join(DIST, VERSION, "pdf2ofd");
 
 // npm 包元信息。name 若已在 npmjs 上被占用，改这里即可。
 const PKG = {
@@ -201,6 +203,7 @@ const README = readmeFromDocs("pdf2ofd", {
 
 function main() {
   rmrf(OUT);
+  if (fs.existsSync(path.join(LEGACY, "package.json"))) rmrf(LEGACY);
 
   const src = path.join(BUILD, "pdf2ofd", "pdf2ofd.js");
   const min = path.join(BUILD, "pdf2ofd", "pdf2ofd.min.js");
@@ -251,15 +254,15 @@ function main() {
   for (const { rel } of walkFiles(OUT, "")) files.push(rel);
   files.sort();
 
-  console.log(`组装完成: dist/${VERSION}/pdf2ofd/  (package: ${PKG.name}@${PKG.version})`);
+  console.log(`组装完成: dist/${VERSION}/npm/pdf2ofd/  (package: ${PKG.name}@${PKG.version})`);
   for (const f of files) {
     const buf = fs.readFileSync(path.join(OUT, f));
     console.log("  " + f.padEnd(20) + String(buf.length).padStart(9) + " 字节  md5 " + md5(buf).slice(0, 12));
   }
   console.log("");
   console.log("下一步：");
-  console.log(`  发布到 npmjs：  cd dist/${VERSION}/pdf2ofd && npm publish --access public`);
-  console.log(`  本地安装验证：  cd dist/${VERSION} && npm install ./pdf2ofd`);
+  console.log(`  发布到 npmjs：  cd dist/${VERSION}/npm/pdf2ofd && npm publish --access public`);
+  console.log(`  本地安装验证：  cd dist/${VERSION}/npm && npm install ./pdf2ofd`);
 }
 
 try {

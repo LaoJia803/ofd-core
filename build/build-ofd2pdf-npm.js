@@ -1,10 +1,12 @@
-// 组装 OFD → PDF npm 包：dist/<版本号>/ofd2pdf/（依赖式：dependencies.ofd-core）
+// 组装 OFD → PDF npm 包：dist/<版本号>/npm/ofd2pdf/（依赖式：dependencies.ofd-core）
 // 用法：node build/build-ofd2pdf-npm.js
 const fs = require("fs");
 const path = require("path");
-const { ROOT, BUILD, DIST, VERSION, rmrf, walkFiles, md5, readmeFromDocs } = require("./common");
+const { ROOT, BUILD, DIST, NPM_DIST, VERSION, rmrf, walkFiles, md5, readmeFromDocs } = require("./common");
 
-const OUT = path.join(DIST, VERSION, "ofd2pdf");
+const OUT = path.join(NPM_DIST, "ofd2pdf");
+// 旧布局（dist/<版本号>/ofd2pdf/）与发行 zip 混在同一层，留着容易被误发布。
+const LEGACY = path.join(DIST, VERSION, "ofd2pdf");
 
 const PKG = {
   name: "ofd2pdf",
@@ -98,6 +100,7 @@ function write(rel, content) {
 
 function main() {
   rmrf(OUT);
+  if (fs.existsSync(path.join(LEGACY, "package.json"))) rmrf(LEGACY);
 
   const src = path.join(BUILD, "ofd2pdf", "ofd2pdf.js");
   const min = path.join(BUILD, "ofd2pdf", "ofd2pdf.min.js");
@@ -119,13 +122,13 @@ function printManifest() {
   const files = [];
   for (const { rel } of walkFiles(OUT, "")) files.push(rel);
   files.sort();
-  console.log(`组装完成: dist/${VERSION}/ofd2pdf/  (package: ${PKG.name}@${PKG.version})`);
+  console.log(`组装完成: dist/${VERSION}/npm/ofd2pdf/  (package: ${PKG.name}@${PKG.version})`);
   for (const f of files) {
     const buf = fs.readFileSync(path.join(OUT, f));
     console.log("  " + f.padEnd(18) + String(buf.length).padStart(9) + " 字节  md5 " + md5(buf).slice(0, 12));
   }
   console.log("");
-  console.log(`发布：cd dist/${VERSION}/ofd2pdf && npm publish --access public`);
+  console.log(`发布：cd dist/${VERSION}/npm/ofd2pdf && npm publish --access public`);
 }
 
 try {

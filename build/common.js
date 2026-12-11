@@ -9,6 +9,7 @@ const ROOT = path.join(__dirname, "..");
 const BUILD = path.join(ROOT, "build");
 const DIST = path.join(ROOT, "dist");
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
+const NPM_DIST = path.join(DIST, VERSION, "npm");
 
 
 function md5(content) {
@@ -236,6 +237,14 @@ function distTransform(rel, buf) {
       "if (url) {\n      state.fileName = url.split('/').pop() || 'document.ofd';\n      await openSource(url, state.fileName);\n    }",
       norm,
     );
+    // 3) 下拉框元素已从 html 移除，缓存行一并删掉（剩下 null 会让人误以为还能用）
+    s = mustReplace(
+      s,
+      /\n\s*fileSelect: \$\('fileSelect'\),/,
+      "文件选择器元素缓存",
+      "",
+      norm,
+    );
     return Buffer.from(s, "utf8");
   }
   return buf;
@@ -346,6 +355,7 @@ module.exports = {
   ROOT,
   BUILD,
   DIST,
+  NPM_DIST,
   VERSION,
   md5,
   rmrf,
