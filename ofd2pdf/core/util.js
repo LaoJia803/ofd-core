@@ -5,8 +5,10 @@ import { getCore } from "./platform.js";
 // 数字格式化：保留最多 4 位小数，去掉多余的 0
 export function fmtNum(v) {
   if (typeof v !== 'number' || !isFinite(v)) return '0';
+  if (v === 0) return '0';
+  if ((v | 0) === v) return '' + v;
   const r = Math.round(v * 10000) / 10000;
-  return String(r);
+  return r === 0 ? '0' : '' + r;
 }
 export function numList(str) {
   if (!str) return [];
@@ -14,6 +16,8 @@ export function numList(str) {
   const len = s.length;
   const out = [];
   let i = 0;
+  // 水平 tspan 的 y 坐标常为同一数值重复几十次，命中相同切片时直接复用上次解析结果
+  let prevStart = -1, prevLen = 0, prevVal = 0;
   while (i < len) {
     // 跳过空白与逗号
     while (i < len) {
@@ -28,7 +32,17 @@ export function numList(str) {
       if (c === 32 || c === 44 || c === 9 || c === 10 || c === 13) break;
       i++;
     }
-    out.push(parseFloat(s.slice(start, i)));
+    const tokLen = i - start;
+    if (prevLen === tokLen && prevStart >= 0) {
+      let same = true;
+      for (let k = 0; k < tokLen; k++) {
+        if (s.charCodeAt(start + k) !== s.charCodeAt(prevStart + k)) { same = false; break; }
+      }
+      if (same) { out.push(prevVal); continue; }
+    }
+    const v = parseFloat(s.slice(start, i));
+    prevStart = start; prevLen = tokLen; prevVal = v;
+    out.push(v);
   }
   return out;
 }

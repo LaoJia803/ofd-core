@@ -85,23 +85,41 @@ export async function prefetchPatternColors(page, tc, OPS) {
   return map;
 }
 
+// 用 pdf.js 的回调接口等待本页图像解码完成，替代 setTimeout 轮询；
+// 同时跳过 imageStore 已缓存项，并区分 page.objs 与跨页共享的 page.commonObjs（g_ 前缀）。
 export async function waitImages(page, tc, OPS, imageStore) {
   const pending = [];
   const seen = new Set();
   for (let i = 0; i < tc.fnArray.length; i++) {
     if (tc.fnArray[i] === OPS.paintImageXObject) {
       const id = tc.argsArray[i][0];
-      if (!seen.has(id) && !page.objs.has(id)) {
+      if (!id || seen.has(id) || (imageStore && imageStore.has(id))) continue;
+      const pool = typeof id === 'string' && id.startsWith('g_') ? page.commonObjs : page.objs;
+      if (!pool.has(id)) {
         seen.add(id);
-        pending.push(id);
+        pending.push({ id, pool });
       }
     }
   }
   if (!pending.length) return;
-  const deadline = Date.now() + 8000;
-  let remaining = pending;
-  while (remaining.length && Date.now() <= deadline) {
-    await new Promise((r) => setTimeout(r, 2));
-    remaining = remaining.filter((id) => !page.objs.has(id));
-  }
+  await Promise.all(
+    pending.map(
+      ({ id, pool }) =>
+        new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(finish, 8000);
+          try {
+            pool.get(id, finish);
+          } catch (e) {
+            finish();
+          }
+        }),
+    ),
+  );
 }

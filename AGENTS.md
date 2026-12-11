@@ -10,7 +10,7 @@
 | --- | --- |
 | `ofd/` | 引擎核心：OFD 解析、页面排版渲染为 SVG、签名与签章校验 |
 | `ofd2pdf/` | OFD → PDF：逐页取 `ofd.js` 的 SVG 输出，再映射为手写 PDF 内容流 |
-| `pdf2ofd/` | PDF → OFD（beta）：基于 pdfjs-dist 的 Node 转换器 |
+| `pdf2ofd/` | PDF → OFD（beta）：基于 pdfjs-dist 的浏览器 / Node 双端转换器 |
 | `web/` | 预览器界面（viewer.html / viewer.js / viewer.css / images/） |
 | `build/` | esbuild 构建脚本与产物（产物目录，不手改） |
 | `docs/` | 各模块中英文文档，成对维护 |

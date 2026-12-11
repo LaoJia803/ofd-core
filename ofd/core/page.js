@@ -156,53 +156,6 @@ export function parseObjectEl(c, layerDp, ctx) {
   return null;
 }
 
-function parseLayer(layerEl, layerDp, ctx) {
-  const drawParam = attr(layerEl, "DrawParam") || layerDp;
-  const objects = [];
-  const ch = layerEl.children;
-  for (let i = 0; i < ch.length; i++) {
-    const obj = parseObjectEl(ch[i], drawParam, ctx);
-    if (obj) objects.push(obj);
-  }
-  return { drawParam, objects };
-}
-
-// 从已解析的 Res XML 根节点提取 CompositeGraphicUnits
-export function parseCompositeUnitsFromRoot(root, ctx) {
-  ctx = normalizeCtx(ctx);
-  const units = {};
-  if (!root) return units;
-  const list = child(root, "CompositeGraphicUnits");
-  if (!list) return units;
-  for (const u of children(list, "CompositeGraphicUnit")) {
-    const layers = [];
-    for (const content of children(u, "Content")) {
-      const layerEls = children(content, "Layer");
-      if (layerEls.length) {
-        for (const l of layerEls) layers.push(parseLayer(l, undefined, ctx));
-        // Layer 之外直接挂在 Content 下的图元也不能丢
-        const direct = parseLayer(content, undefined, ctx);
-        if (direct.objects.length) layers.push(direct);
-      } else {
-        layers.push(parseLayer(content, undefined, ctx));
-      }
-    }
-    const boundary = attr(u, "Boundary")
-      ? parseBox(attr(u, "Boundary"))
-      : { x: 0, y: 0, w: num(u, "Width", 0), h: num(u, "Height", 0) };
-    units[attr(u, "ID")] = { boundary, layers };
-  }
-  return units;
-}
-
-// 解析 DocumentRes/PublicRes 里的 <ofd:CompositeGraphicUnit>，供 CompositeObject 引用展开。
-export async function parseCompositeUnits(resPath, zip, ctx) {
-  const xmlText = readEntryTextSync(zip, resPath);
-  if (!xmlText) return {};
-  const root = parseXml(xmlText).documentElement;
-  return parseCompositeUnitsFromRoot(root, ctx);
-}
-
 // 解析填充/描边色节点里的渐变子元素（OFD AxialShd / RadialShd）。
 export function parseGradient(el, res, defaultCs) {
   if (!el || !el.children || !el.children.length) return null;
@@ -1490,10 +1443,6 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
   if (!rootFound) throw new Error("XML 解析错误: 无根元素");
   if (isUnit) return { boundary: unitBoundary, layers };
   return { pagePath, pageBox, templates, layers };
-}
-
-export function parsePageDirect(str, pagePath, ctx) {
-  return parseDirectXml(str, pagePath, ctx, false);
 }
 
 // 对 Res XML 中的 <CompositeGraphicUnits> 做轻量索引并注册按需懒解析 getter，

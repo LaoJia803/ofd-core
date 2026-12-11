@@ -1,11 +1,13 @@
-// Node 路径：PNG 解码（8/16 位、灰/真彩/调色板/RGBA、tRNS、Adam7 隔行）。
+// PNG 解析与直通：8 位不透明 RGB/灰度无隔行 PNG 直接透传 IDAT（ISO 32000-1 §7.4.4.4 Predictor 15），
+// 避免解压、反滤波与重新 deflate；其余形态在 Node 侧走纯 JS 解码。
 import { checkImageSize } from "./xobject.js";
 
-// Node：PNG 解码为 RGB（支持 8/16 位、灰/真彩/调色板/RGBA），返回 { rgb, w, h }
-export function decodePng(bytes, zlib) {
-  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
-  for (let i = 0; i < 8; i++) if (bytes[i] !== sig[i]) throw new Error('非 PNG 图像');
-  const readU32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+const PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10];
+const readU32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+
+function parsePngChunks(bytes) {
+  if (bytes.length < 24) throw new Error('非 PNG 图像');
+  for (let i = 0; i < 8; i++) if (bytes[i] !== PNG_SIG[i]) throw new Error('非 PNG 图像');
   let pos = 8, w = 0, h = 0, bitDepth = 8, colorType = 2, interlace = 0;
   let palette = null, trns = null;
   const idat = [];
@@ -27,20 +29,46 @@ export function decodePng(bytes, zlib) {
       break;
     }
   }
+  return { w, h, bitDepth, colorType, interlace, palette, trns, idat };
+}
+
+function concatIdat(idat) {
+  if (idat.length === 1) return idat[0];
+  let totalLen = 0;
+  for (let i = 0; i < idat.length; i++) totalLen += idat[i].length;
+  const raw = new Uint8Array(totalLen);
+  let off = 0;
+  for (let i = 0; i < idat.length; i++) { raw.set(idat[i], off); off += idat[i].length; }
+  return raw;
+}
+
+// 浏览器/Node 通用直通：非隔行 8 位不透明真彩/灰度 PNG 直接把 IDAT 原始 zlib 流写入 PDF，
+// 由阅读器按 FlateDecode + Predictor 15（PNG Optimum）解码，零解压、零重压。
+export function tryPassthroughPng(bytes) {
+  const p = parsePngChunks(bytes);
+  if (p.interlace !== 0 || p.bitDepth !== 8 || p.trns || !p.idat.length) return null;
+  if (p.colorType !== 2 && p.colorType !== 0) return null;
+  checkImageSize(p.w, p.h);
+  const colors = p.colorType === 0 ? 1 : 3;
+  return {
+    w: p.w,
+    h: p.h,
+    data: concatIdat(p.idat),
+    filter: 'FlateDecode',
+    colorSpace: p.colorType === 0 ? 'DeviceGray' : 'DeviceRGB',
+    decodeParms: { predictor: 15, colors, bitsPerComponent: 8, columns: p.w },
+    smask: null
+  };
+}
+
+// Node：PNG 解码为 RGB/RGBA（支持 8/16 位、灰/真彩/调色板/RGBA、tRNS、Adam7 隔行）
+export function decodePng(bytes, zlib) {
+  const { w, h, bitDepth, colorType, interlace, palette, trns, idat } = parsePngChunks(bytes);
   if (interlace !== 0 && interlace !== 1) throw new Error('PNG 隔行方式 ' + interlace + ' 不支持');
   if (bitDepth !== 8 && bitDepth !== 16) throw new Error('PNG 位深 ' + bitDepth + ' 不支持');
   if ([0, 2, 3, 4, 6].indexOf(colorType) < 0) throw new Error('PNG 颜色类型 ' + colorType + ' 不支持');
   checkImageSize(w, h);
-  let rawIdat;
-  if (idat.length === 1) {
-    rawIdat = idat[0];
-  } else {
-    let totalLen = 0;
-    for (let i = 0; i < idat.length; i++) totalLen += idat[i].length;
-    rawIdat = new Uint8Array(totalLen);
-    let off = 0;
-    for (let i = 0; i < idat.length; i++) { rawIdat.set(idat[i], off); off += idat[i].length; }
-  }
+  const rawIdat = concatIdat(idat);
   const inflated = zlib.inflateSync(Buffer.from(rawIdat.buffer, rawIdat.byteOffset, rawIdat.byteLength));
   const all = new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
   const ch = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
@@ -101,13 +129,30 @@ export function decodePng(bytes, zlib) {
       const passRowBytes = pw * bpp;
       const r = readScanlines(src, ph, passRowBytes);
       src = r.next;
-      for (let py = 0; py < ph; py++) {
-        const rowOff = (y0 + py * dy) * rowBytes;
-        const pOff = py * passRowBytes;
-        for (let px = 0; px < pw; px++) {
-          const o = rowOff + (x0 + px * dx) * bpp;
-          const po = pOff + px * bpp;
-          for (let k = 0; k < bpp; k++) recon[o + k] = r.buf[po + k];
+      const rBuf = r.buf;
+      if (bpp === 4) {
+        for (let py = 0; py < ph; py++) {
+          let o = (y0 + py * dy) * rowBytes + x0 * 4;
+          let po = py * passRowBytes;
+          const step = dx * 4;
+          for (let px = 0; px < pw; px++) {
+            recon[o] = rBuf[po];
+            recon[o + 1] = rBuf[po + 1];
+            recon[o + 2] = rBuf[po + 2];
+            recon[o + 3] = rBuf[po + 3];
+            o += step;
+            po += 4;
+          }
+        }
+      } else {
+        for (let py = 0; py < ph; py++) {
+          const rowOff = (y0 + py * dy) * rowBytes;
+          const pOff = py * passRowBytes;
+          for (let px = 0; px < pw; px++) {
+            const o = rowOff + (x0 + px * dx) * bpp;
+            const po = pOff + px * bpp;
+            for (let k = 0; k < bpp; k++) recon[o + k] = rBuf[po + k];
+          }
         }
       }
     }
@@ -115,6 +160,10 @@ export function decodePng(bytes, zlib) {
   // 8 位不透明真彩 PNG 直接返回 RGB，避免先扩成 RGBA 再拆回 RGB 的双重拷贝
   if (colorType === 2 && bitDepth === 8 && !trns) {
     return { rgb: recon, w, h, hasAlpha: false };
+  }
+  // 8 位 RGBA PNG 的 recon 已是连续 RGBA 像素，直接复用省去逐像素重拷贝
+  if (colorType === 6 && bitDepth === 8) {
+    return { rgba: recon, w, h, hasAlpha: true };
   }
   // 展平为 RGBA（4 字节/像素），无透明像素时 hasAlpha=false（无需 SMask）
   const rgba = new Uint8Array(w * h * 4);

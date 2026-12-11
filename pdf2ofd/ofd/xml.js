@@ -1,5 +1,5 @@
 // OFD 的 XML 基础工具：转义、数值格式化、DocID 与日期。
-import crypto from "node:crypto";
+import { randomHex16 } from "../core/platform.js";
 
 // 数值格式化：默认 4 位小数（精度足够且不会拖大 XML），
 // digits 可覆盖 —— 渐变色标的 Position 需要更高精度（值域 [0,1]，4 位只到万分之一）。
@@ -28,7 +28,7 @@ export function esc(s) {
 }
 
 export function randomId() {
-  return crypto.randomBytes(16).toString('hex');
+  return randomHex16();
 }
 
 // OFD 的日期写法：CreationDate 用 YYYY-MM-DD，ModDate 用带时区的完整时间戳

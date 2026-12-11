@@ -588,7 +588,7 @@ The viewer loads and parses external OFD files — unavoidable by design, since 
 
 Implemented (see the [core engine docs](ofd.md#security-and-robustness)):
 
-- ZIP decompression capped at 256 MB per entry (decompression-bomb defense), 64-entry cache
+- ZIP decompression capped at 256 MB per entry (decompression-bomb defense), 128-entry cache
 - Image decoding capped at 100 megapixels
 - `javascript:` / `file:` / `data:` URL protocols rejected
 - XML character references range-checked; malformed ones yield U+FFFD

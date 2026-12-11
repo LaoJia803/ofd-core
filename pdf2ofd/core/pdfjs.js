@@ -1,24 +1,32 @@
-// pdf.js 资源定位（动态 import，保持 peerDependency 语义）。
-import path from "node:path";
+// 双端 pdf.js 解析：浏览器取 options.pdfjs 或 globalThis.pdfjsLib；
+// Node 侧由 build/build-pdf2ofd.js 收尾段注入的 loader 动态 import pdfjs-dist。
+import { nodeEnv } from "./platform.js";
 
-export function pdfjsResUrl(dir) {
-  let base;
-  try {
-    base = path.dirname(require.resolve('pdfjs-dist/package.json'));
-  } catch (e) {
-    // 兜底：源码树布局 <repo>/build/../node_modules/pdfjs-dist
-    base = path.join(__dirname, '..', 'node_modules', 'pdfjs-dist');
+export async function resolvePdfjs(options) {
+  if (options && options.pdfjs) return options.pdfjs;
+  if (typeof globalThis !== 'undefined' && globalThis.pdfjsLib) {
+    return globalThis.pdfjsLib;
   }
-  return path.join(base, dir).replace(/\\/g, '/') + '/';
-}
-// pdf.js 主模块同样是 ESM（.mjs），必须用动态 import；
-// 路径同样用 require.resolve 解析，避免依赖调用方的目录层级。
-export function pdfjsEntry() {
-  try {
-    return require.resolve('pdfjs-dist/legacy/build/pdf.mjs');
-  } catch (e) {
-    return path.join(__dirname, '..', 'node_modules', 'pdfjs-dist', 'legacy', 'build', 'pdf.mjs');
+  const env = nodeEnv();
+  if (env && typeof env.loadPdfjs === 'function') {
+    return env.loadPdfjs();
   }
+  throw new Error('未找到 pdf.js：浏览器环境请先加载 pdfjs-dist（挂到 window.pdfjsLib）或通过 options.pdfjs 传入');
 }
-export const cmapsUrl = () => pdfjsResUrl('cmaps');
-export const stdFontsUrl = () => pdfjsResUrl('standard_fonts');
+
+export function resolvePdfjsOptions(options) {
+  const env = nodeEnv();
+  const cMapUrl =
+    options && options.cMapUrl != null
+      ? options.cMapUrl
+      : env && typeof env.pdfjsResUrl === 'function'
+        ? env.pdfjsResUrl('cmaps')
+        : undefined;
+  const standardFontDataUrl =
+    options && options.standardFontDataUrl != null
+      ? options.standardFontDataUrl
+      : env && typeof env.pdfjsResUrl === 'function'
+        ? env.pdfjsResUrl('standard_fonts')
+        : undefined;
+  return { cMapUrl, standardFontDataUrl };
+}

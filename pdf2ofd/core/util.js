@@ -25,7 +25,7 @@ export function imageToRgba(img) {
   }
   if (img.kind === 2) {
     if (src.length < n * 3) return null;
-    const out = Buffer.alloc(n * 4);
+    const out = new Uint8Array(n * 4);
     for (let i = 0, o = 0; i < n; i++) {
       out[o++] = src[i * 3];
       out[o++] = src[i * 3 + 1];
@@ -40,7 +40,7 @@ export function imageToRgba(img) {
     // 8bit/像素处理并校验 src.length >= w*h，打包数据必然不满足 → 扫描件整块丢弃。
     // 仍保留 8bit 分支：个别路径可能已把 1bpp 展开成每像素 1 字节。
     if (src.length >= n) {
-      const out = Buffer.alloc(n * 4);
+      const out = new Uint8Array(n * 4);
       for (let i = 0, o = 0; i < n; i++) {
         const v = src[i];
         out[o++] = v;
@@ -52,7 +52,7 @@ export function imageToRgba(img) {
     }
     const stride = (img.width + 7) >> 3;
     if (src.length < stride * img.height) return null;
-    const out = Buffer.alloc(n * 4);
+    const out = new Uint8Array(n * 4);
     let o = 0;
     for (let y = 0; y < img.height; y++) {
       const row = y * stride;

@@ -1,39 +1,71 @@
-// 图像：pdf.js 图像对象 → PNG → ImageObject。
-import { encodePng } from "../ofd/png.js";
+// 图像：pdf.js 图像对象 → PNG → ImageObject（支持 Node 同步编码与浏览器延迟异步编码）。
+import { nodeEnv } from "../core/platform.js";
+import { encodePngRaw } from "../ofd/png.js";
 import { imageToRgba } from "../core/util.js";
 import { boxAttr, ctmAttr, geom } from "./geom.js";
 import { visible } from "./clip.js";
 
+// 提取 pdf.js 图像的原始像素与目标 PNG 色深，避免 RGB/灰度先扩成 RGBA 的冗余拷贝与膨胀
+function extractImagePixels(img, copyForAsync) {
+  if (!img || !img.width || !img.height || !img.data) return null;
+  const w = img.width, h = img.height, n = w * h;
+  const src = img.data;
+  if (img.kind === 2 && src.length >= n * 3) {
+    const view = new Uint8Array(src.buffer, src.byteOffset, n * 3);
+    return { w, h, pixels: copyForAsync ? view.slice() : view, colorType: 2, bpp: 3 };
+  }
+  if (img.kind === 1) {
+    if (src.length >= n) {
+      const view = new Uint8Array(src.buffer, src.byteOffset, n);
+      return { w, h, pixels: copyForAsync ? view.slice() : view, colorType: 0, bpp: 1 };
+    }
+    const stride = (w + 7) >> 3;
+    if (src.length < stride * h) return null;
+    const gray = new Uint8Array(n);
+    let o = 0;
+    for (let y = 0; y < h; y++) {
+      const row = y * stride;
+      for (let x = 0; x < w; x++) {
+        gray[o++] = (src[row + (x >> 3)] >> (7 - (x & 7))) & 1 ? 255 : 0;
+      }
+    }
+    return { w, h, pixels: gray, colorType: 0, bpp: 1 };
+  }
+  const rgba = imageToRgba(img);
+  if (!rgba) return null;
+  const pixels = copyForAsync && rgba.buffer === src.buffer ? rgba.slice() : rgba;
+  return { w, h, pixels, colorType: 6, bpp: 4 };
+}
+
 export function emitImage(st, ctx, page, objId) {
-  const { scale, gs, sink } = st;
+  const { scale, gs } = st;
   const { ctm } = gs;
   const { imageStore, nextId } = ctx;
+  const pool = typeof objId === 'string' && objId.startsWith('g_') ? page.commonObjs : page.objs;
   let img = null;
   try {
-    img = page.objs.get(objId);
+    img = pool.get(objId);
   } catch (e) {
     return '';
   }
   if (!img || !img.width) return '';
   let store = imageStore.get(objId);
   if (!store) {
-    const rgba = imageToRgba(img);
-    if (!rgba) return '';
-    const png = encodePng(img.width, img.height, rgba);
-    store = { png, w: img.width, h: img.height, ofdId: nextId() };
+    const env = nodeEnv();
+    const canSyncDeflate = !!(env && env.zlib);
+    const raw = extractImagePixels(img, !canSyncDeflate);
+    if (!raw) return '';
+    if (canSyncDeflate) {
+      const png = encodePngRaw(raw.w, raw.h, raw.pixels, raw.colorType, raw.bpp);
+      store = { png, w: raw.w, h: raw.h, ofdId: nextId() };
+    } else {
+      // 浏览器端无同步 zlib：保留独立像素缓冲，待组装阶段通过 CompressionStream 并行编码
+      store = { png: null, pending: raw, w: raw.w, h: raw.h, ofdId: nextId() };
+    }
     imageStore.set(objId, store);
   }
-  // 图像画在单位正方形 [0,1]² 上。
-  //
-  // CTM 的 Y 分量**必须保持正值**，不能像路径那样取负。
-  // 原因：OFD 渲染器算的是 `B0 + L·p`（图像的绘制矩形就是 Boundary 本身，p∈[0,1]²），
-  // 若L 含 Y 翻转，就会把图像整体上下颠倒并推到 Boundary 的另一侧 ——
-  // 实测某份表单签章类文档的第 1 页落点变成 y −42.9~68.8（跑到页面外，WPS 直接不显示），
-  // 而能显示的第 2 页恰好因为 CTM 的 b/c 分量为 0、翻转只影响 d 才没暴露问题。
-  //
-  // Y 翻转已由 Boundary（px() 里完成的 `Hmm − Y`）承担，这里只保留 PDF 的真实缩放/旋转。
+  // 图像画在单位正方形 [0,1]² 上；Y 翻转已由 Boundary 承担，CTM 仅保留缩放/旋转。
   const L = [ctm[0] * scale, ctm[1] * scale, ctm[2] * scale, ctm[3] * scale];
-  // 绝对落点仍按 geom() 算（含翻转），用于可见性剔除与 Boundary
   const g = geom(st, ctm, [
     [0, 0],
     [1, 0],

@@ -6,7 +6,7 @@ import { canvasImageToRgba } from "./canvas.js";
 import { deflate } from "./deflate.js";
 import { decodeGif } from "./gif.js";
 import { parseJpegDims } from "./jpeg.js";
-import { decodePng } from "./png.js";
+import { decodePng, tryPassthroughPng } from "./png.js";
 
 // 图像解码的统一尺寸上限。文件头里的 w/h 由文件自行声明、可被伪造，
 // 不设上限时极小的文件就能触发巨额内存分配（1 亿像素 ≈ 400MB RGBA）。
@@ -92,7 +92,8 @@ export async function addImage(dataUrl, ctx) {
       // Adobe 写出的 CMYK JPEG 是反相的，靠 Decode 反相回来
       if (cs === 'DeviceCMYK' && d.adobe) im.decode = [1, 0, 1, 0, 1, 0, 1, 0];
     } else if (/png$/i.test(mime)) {
-      im = await decodeToXObject(bytes, 'image/png', decodePng);
+      // 8 位不透明 RGB/灰度非隔行 PNG 直接透传 IDAT，零解压、零重压（浏览器/Node 通用）
+      im = tryPassthroughPng(bytes) || await decodeToXObject(bytes, 'image/png', decodePng);
     } else if (/bmp$/i.test(mime)) {
       im = await decodeToXObject(bytes, 'image/bmp', decodeBmp);
     } else if (/gif$/i.test(mime)) {

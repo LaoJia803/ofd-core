@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 仓库产物 | `npm run build:ofd2pdf` | `build/ofd2pdf/ofd2pdf.js` + `build/ofd2pdf/ofd2pdf.min.js` |
 | 模块 zip | `npm run build:zips` | `dist/<版本>/ofd2pdf.zip`（包内为 `ofd2pdf/ofd2pdf.js` + `ofd2pdf/ofd2pdf.min.js`；该命令会先构建三个模块） |
-| npm 包（`ofd2pdf`） | `npm run build:ofd2pdf-npm` | `dist/<版本>/ofd2pdf/`（`lib/ofd2pdf.js` + `lib/ofd2pdf.min.js`，并生成 `package.json` / `README.md` / `LICENSE`） |
+| npm 包（`ofd2pdf`） | `npm run build:ofd2pdf-npm` | `dist/<版本>/npm/ofd2pdf/`（`lib/ofd2pdf.js` + `lib/ofd2pdf.min.js`，并生成 `package.json` / `README.md` / `LICENSE`） |
 
 npm 包是依赖式的：它在 `dependencies` 里声明 `ofd-core`，**不**把引擎打进包内，所以安装时要一起装（`npm install ofd2pdf ofd-core`）。
 
@@ -35,7 +35,7 @@ npm 包是依赖式的：它在 `dependencies` 里声明 `ofd-core`，**不**把
 | `<path>` | `M/L/C/Q/A/Z` 直转 PDF 路径（Q 二次贝塞尔转三次、A 弧拆分为三次贝塞尔） |
 | `<rect>` / `<ellipse>` | 转为对应 PDF 绘制操作 |
 | `<text>` | ASCII 用标准 14 字体（Helvetica / Times / Courier，含粗斜体变体）；中文用 Adobe-GB1 标准 CID 字体（宋体 `/STSong-Light`、黑体 `/STHeiti-*`、楷体 `/STKaiti`、仿宋 `/STFangsong-Light`）。均不嵌入字体文件 |
-| `<image>` | JPEG 直嵌（`DCTDecode`，按 SOF 通道数选 `DeviceGray`/`DeviceRGB`/`DeviceCMYK`）；PNG / BMP（1/4/8/24/32 位、RLE8/RLE4）/ GIF（透明、LZW、隔行）解码为 RGBA 后 Flate 压缩，透明通道保留（生成 `SMask`）；`opacity` 映射为 ExtGState |
+| `<image>` | JPEG 直嵌（`DCTDecode`，按 SOF 通道数选 `DeviceGray`/`DeviceRGB`/`DeviceCMYK`）；8 位不透明 RGB/灰度非隔行 PNG 直接透传 IDAT（`FlateDecode` + `Predictor 15`）；其余 PNG / BMP（1/4/8/24/32 位、RLE8/RLE4）/ GIF（透明、LZW、隔行）解码为 RGBA 后 Flate 压缩，透明通道保留（生成 `SMask`）；`opacity` 映射为 ExtGState |
 | `<g>` | `q`/`Q` 包裹，`transform` 映射为 PDF `cm`，`opacity` / `mix-blend-mode` 映射为 ExtGState，`clip-path` 生效 |
 | `clipPath` | 支持 `<rect>` / `<path>` / `<ellipse>` 组成的裁切路径，映射为 `W n`（evenodd 用 `W* n`）；`<g>` 与各图元的 `clip-path` 均生效 |
 | 渐变（`linearGradient` / `radialGradient`） | 映射为 PDF 着色字典（`/ShadingType 2` 轴向、`/ShadingType 3` 径向，`/FunctionType 3` 分段函数），路径先裁切再 `sh` 上色；渐变描边与渐变文字退化为中值纯色，色标透明度用平均 alpha 近似 |
@@ -96,6 +96,7 @@ const TOPDF = require('ofd2pdf');   // 自动解析依赖的 ofd-core
 | opts.subject | string | PDF 主题，可选 |
 | opts.renderOpts | object | 透传给 `renderPageToString` 的渲染选项（如 `width`），可选 |
 | opts.onProgress | function | 进度回调 `(done, total)`，逐页转换后调用，可选 |
+| opts.compress | boolean | 是否对 PDF 页面内容流启用 FlateDecode 压缩，默认 `true`（传 `false` 输出明文流） |
 
 返回：`Promise<Uint8Array>`，即 PDF 文件字节。
 

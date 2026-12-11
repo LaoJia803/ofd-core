@@ -91,6 +91,7 @@ async function convertMany(list, options) {
 }
 
 module.exports = {
+  pdfToOfd: impl.pdfToOfd,
   convert,
   convertMany,
   // 低层接口，转换器自带

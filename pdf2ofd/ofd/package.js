@@ -1,22 +1,12 @@
-// OFD 包组装：PublicRes/DocumentRes、Document/OFD.xml 与 ZIP 写入。
-import fs from "node:fs";
+// OFD 包组装：PublicRes/DocumentRes、Document/OFD.xml 与 ZIP 写入（双端通用）。
+import { nodeEnv } from "../core/platform.js";
 import { ensureMacCmap } from "../font/cmap.js";
 import { fontNameOf, fontProps } from "../font/naming.js";
 import { PT_TO_MM } from "../core/util.js";
+import { encodePngRawAsync } from "./png.js";
 import { esc, fmt, nowOfd, randomId } from "./xml.js";
 import { ZipWriter } from "./zip.js";
 
-// 字体资源（PublicRes）：对齐数科 —— 用真实字体名，并补 Bold / Italic / FixedWidth，
-// 文件名取 font_<ID>_<ID>.<ext>。字形正确性改由 TextObject 的 CGTransform/Glyphs 保证，
-// 不依赖系统字体名匹配，因此这里可以放心用真名。
-//
-// 关键：**非嵌入字体也必须写进 PublicRes**。
-// PDF 允许引用未嵌入的标准字体（中文常见 STSong-Light、STHeiti 等 CID 字体，
-// 也包括 PDF 文档未内嵌的 Helvetica/Times）。这类字体 pdf.js 拿不到字节
-// （commonobj 里 mimetype=null、无 data），此前在下面被 `if (!f) continue` 跳过，
-// 结果页面里的 TextObject 全部引用了一个不存在的 Font ID
-//（实测某份 1064 个文字对象的样本：PublicRes 里 0 个字体）—— 严格渲染器会拒绝或显示异常。
-// 正确做法：声明字体但不给 FontFile，由渲染器按 FontName 回退到系统字体。
 function collectFonts(fontResMap, fonts) {
   const fontEntries = [];
   const fontFiles = [];
@@ -24,7 +14,7 @@ function collectFonts(fontResMap, fonts) {
     const f = fonts.get(loadedName);
     const base = fontNameOf(f) || loadedName || 'Unknown';
     if (!f || !f.data || !f.data.length) {
-      // 无字体字节：只声明，不给 FontFile
+      // 无字体字节：只声明，不给 FontFile，由阅读器按 FontName 回退系统字体
       fontEntries.push(
         `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base)}/>`,
       );
@@ -34,17 +24,32 @@ function collectFonts(fontResMap, fonts) {
     fontEntries.push(
       `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base)}><ofd:FontFile>font_${fid}_${fid}.${ext}</ofd:FontFile></ofd:Font>`,
     );
-    fontFiles.push({ name: `Doc_0/Res/font_${fid}_${fid}.${ext}`, data: ensureMacCmap(Buffer.from(f.data)) });
+    const rawBytes = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
+    fontFiles.push({ name: `Doc_0/Res/font_${fid}_${fid}.${ext}`, data: ensureMacCmap(rawBytes) });
   }
   return { fontEntries, fontFiles };
 }
 
-// 图片资源（DocumentRes）
-function collectImages(imageStore) {
+// 图片资源（DocumentRes）：浏览器侧延迟编码的图像在此并行压成 PNG
+async function collectImages(imageStore) {
+  const pendingTasks = [];
+  for (const img of imageStore.values()) {
+    if (img.ofdId && !img.png && img.pending) {
+      const raw = img.pending;
+      pendingTasks.push(
+        encodePngRawAsync(raw.w, raw.h, raw.pixels, raw.colorType, raw.bpp).then((png) => {
+          img.png = png;
+          img.pending = null;
+        }),
+      );
+    }
+  }
+  if (pendingTasks.length) await Promise.all(pendingTasks);
+
   const mmEntries = [];
   const resFiles = [];
-  for (const [objId, img] of imageStore) {
-    if (!img.ofdId) continue;
+  for (const img of imageStore.values()) {
+    if (!img.ofdId || !img.png) continue;
     mmEntries.push(
       `<ofd:MultiMedia ID="${img.ofdId}" Type="Image" Format="PNG"><ofd:MediaFile>image_${img.ofdId}.png</ofd:MediaFile></ofd:MultiMedia>`,
     );
@@ -53,11 +58,9 @@ function collectImages(imageStore) {
   return { mmEntries, resFiles };
 }
 
-// 组装整个 OFD 并写盘。
-export function buildPackage(outPath, opts) {
+// 纯内存组装 OFD 字节流（浏览器/Node 双端通用）。
+export async function buildPackageBytes(opts) {
   const { pageContents, pageSizes, pageWpt, pageHpt, maxUnitId, fontResMap, fonts, imageStore, compositeUnits } = opts;
-  // 逐页尺寸（mm）。CommonData/PageArea 只是默认值，每页 Area/PhysicalBox 才最终生效。
-  // 旧实现用循环结束时最后一页的尺寸写死全部页，混合尺寸 PDF 除末页外整体错位。
   const fallback = [pageWpt * PT_TO_MM, pageHpt * PT_TO_MM];
   const pages = pageContents.map((_, i) => {
     const s = pageSizes && pageSizes[i];
@@ -65,7 +68,7 @@ export function buildPackage(outPath, opts) {
   });
   const [Wmm, Hmm] = pages[0] || fallback;
   const { fontEntries, fontFiles } = collectFonts(fontResMap, fonts);
-  const { mmEntries, resFiles } = collectImages(imageStore);
+  const { mmEntries, resFiles } = await collectImages(imageStore);
   const { date: today, stamp: nowStamp } = nowOfd();
   const zip = new ZipWriter();
   zip.add(
@@ -91,7 +94,6 @@ export function buildPackage(outPath, opts) {
     `<?xml version="1.0" encoding="UTF-8"?>\n<ofd:Res xmlns:ofd="http://www.ofdspec.org/2016" BaseLoc="Res"><ofd:MultiMedias>${mmEntries.join('')}</ofd:MultiMedias>${compositeUnits.length ? `<ofd:CompositeGraphicUnits>${compositeUnits.join('')}</ofd:CompositeGraphicUnits>` : ''}</ofd:Res>`,
   );
 
-  // 字体文件与图片资源
   for (const ff of fontFiles) zip.add(ff.name, ff.data);
   for (const rf of resFiles) zip.add(rf.name, rf.data);
 
@@ -103,7 +105,16 @@ export function buildPackage(outPath, opts) {
     );
   }
 
-  const outBytes = zip.build();
-  fs.writeFileSync(outPath, outBytes);
+  return zip.buildAsync();
+}
+
+// Node 兼容接口：组装 OFD 并写盘。
+export async function buildPackage(outPath, opts) {
+  const outBytes = await buildPackageBytes(opts);
+  const env = nodeEnv();
+  if (!env || !env.fs) {
+    throw new Error('当前环境不支持写入文件，请使用 pdfToOfd() 获取 Uint8Array');
+  }
+  env.fs.writeFileSync(outPath, outBytes);
   return outBytes;
 }

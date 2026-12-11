@@ -18,7 +18,7 @@ Two shapes come out of the same build:
 | --- | --- | --- |
 | Repository artifact | `npm run build:ofd2pdf` | `build/ofd2pdf/ofd2pdf.js` + `build/ofd2pdf/ofd2pdf.min.js` |
 | Module zip | `npm run build:zips` | `dist/<version>/ofd2pdf.zip` (contains `ofd2pdf/ofd2pdf.js` + `ofd2pdf/ofd2pdf.min.js`; builds all three modules first) |
-| npm package (`ofd2pdf`) | `npm run build:ofd2pdf-npm` | `dist/<version>/ofd2pdf/` (`lib/ofd2pdf.js` + `lib/ofd2pdf.min.js`, generated `package.json` / `README.md` / `LICENSE`) |
+| npm package (`ofd2pdf`) | `npm run build:ofd2pdf-npm` | `dist/<version>/npm/ofd2pdf/` (`lib/ofd2pdf.js` + `lib/ofd2pdf.min.js`, generated `package.json` / `README.md` / `LICENSE`) |
 
 The npm package is dependency-style: it declares `ofd-core` in `dependencies` and does **not** bundle the engine, so install both (`npm install ofd2pdf ofd-core`).
 
@@ -35,7 +35,7 @@ It does not re-parse OFD itself; it relies on `renderPageToString` / `getPageDim
 | `<path>` | `M/L/C/Q/A/Z` converted directly to PDF paths (quadratic `Q` becomes cubic, arcs `A` are split into cubic beziers) |
 | `<rect>` / `<ellipse>` | converted to the corresponding PDF drawing operations |
 | `<text>` | ASCII uses the standard 14 fonts (Helvetica / Times / Courier, including bold/italic variants); CJK uses Adobe-GB1 standard CID fonts (SongTi `/STSong-Light`, HeiTi `/STHeiti-*`, KaiTi `/STKaiti`, FangSong `/STFangsong-Light`). No font files are embedded |
-| `<image>` | JPEG embedded directly (`DCTDecode`, `DeviceGray`/`DeviceRGB`/`DeviceCMYK` chosen from the SOF component count); PNG / BMP (1/4/8/24/32-bit, RLE8/RLE4) / GIF (transparency, LZW, interlacing) decoded to RGBA then Flate-compressed, transparency preserved via `SMask`; `opacity` is mapped to an ExtGState |
+| `<image>` | JPEG embedded directly (`DCTDecode`, `DeviceGray`/`DeviceRGB`/`DeviceCMYK` chosen from the SOF component count); non-interlaced 8-bit opaque RGB/grayscale PNG passes IDAT through directly (`FlateDecode` + `Predictor 15`); other PNG / BMP (1/4/8/24/32-bit, RLE8/RLE4) / GIF (transparency, LZW, interlacing) decoded to RGBA then Flate-compressed, transparency preserved via `SMask`; `opacity` is mapped to an ExtGState |
 | `<g>` | wrapped in `q`/`Q`, `transform` mapped to PDF `cm`, `opacity` / `mix-blend-mode` mapped to ExtGState, `clip-path` honoured |
 | `clipPath` | clip paths made of `<rect>` / `<path>` / `<ellipse>` are supported, mapped to `W n` (`W* n` for evenodd); both `<g clip-path>` and per-element `clip-path` are honoured |
 | Gradients (`linearGradient` / `radialGradient`) | mapped to PDF shading dictionaries (`/ShadingType 2` axial, `/ShadingType 3` radial, `/FunctionType 3` stitched function); the path is clipped first and then painted with `sh`. Gradient strokes and gradient text degrade to a flat mid-point colour, stop opacity is approximated by the average alpha |
@@ -96,6 +96,7 @@ Converts an OFD document into PDF bytes.
 | opts.subject | string | PDF subject, optional |
 | opts.renderOpts | object | render options passed through to `renderPageToString` (e.g. `width`), optional |
 | opts.onProgress | function | progress callback `(done, total)` invoked after each page, optional |
+| opts.compress | boolean | whether to compress PDF page content streams with FlateDecode, defaults to `true` (pass `false` for uncompressed streams) |
 
 Returns: `Promise<Uint8Array>` — the PDF file bytes.
 

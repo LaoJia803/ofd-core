@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 仓库产物 | `npm run build:ofd` | `build/ofd/ofd.js` + `build/ofd/ofd.min.js` |
 | 模块 zip | `npm run build:zips` | `dist/<版本>/ofd.zip`（包内为 `ofd/ofd.js` + `ofd/ofd.min.js`；该命令会先构建三个模块） |
-| npm 包（`ofd-core`） | `npm run build:ofd-npm` | `dist/<版本>/ofd/`（`lib/ofd.js` + `lib/ofd.min.js`，并生成 `package.json` / `README.md` / `LICENSE`） |
+| npm 包（`ofd-core`） | `npm run build:ofd-npm` | `dist/<版本>/npm/ofd/`（`lib/ofd.js` + `lib/ofd.min.js`，并生成 `package.json` / `README.md` / `LICENSE`） |
 
 ## 快速上手
 
@@ -473,7 +473,7 @@ ofd2pdf/                模块二：OFD → PDF 库源码（ESM 模块；打包�
 ├─ svg/                 XML 解析、变换、路径转换
 └─ image/               PNG / BMP / GIF / JPEG 解码、XObject 输出（尺寸防线在 xobject.js）
 
-pdf2ofd/                模块三：PDF → OFD 库源码（ESM 模块，仅 Node；打包为 build/pdf2ofd/pdf2ofd.js）
+pdf2ofd/                模块三：PDF → OFD 库源码（ESM 模块，浏览器/Node 双端；打包为 build/pdf2ofd/pdf2ofd.js）
 ├─ index.js             convert() 编排
 ├─ core/                pdf.js 定位、仿射矩阵 / 单位、pdf.js 图像 → RGBA
 ├─ ops/                 操作符遍历：状态 / 几何 / 裁剪 / 文本 / 路径 / 图像 / 渐变
@@ -488,7 +488,7 @@ build/
 ├─ build-pdf2ofd.js     → build/pdf2ofd/pdf2ofd.js / .min.js（CommonJS，Node）
 ├─ build-viewer.js      先跑 build-ofd + build-ofd2pdf，再把 viewer 打成 zip → dist/<版本>/
 ├─ build-zips.js        构建三个模块，再各自打 zip → dist/<版本>/<模块>.zip
-├─ build-*-npm.js       三个 npm 打包脚本 → dist/<版本>/<模块>/
+├─ build-*-npm.js       三个 npm 打包脚本 → dist/<版本>/npm/<模块>/
 ├─ ofd/                 引擎产物
 ├─ ofd2pdf/             OFD → PDF 产物
 └─ pdf2ofd/             PDF → OFD 产物

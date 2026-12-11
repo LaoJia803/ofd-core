@@ -1,6 +1,5 @@
 import {
   certSubjectAttrs,
-  collectCerts,
   decodeAscii,
   decodeUtf8Bytes,
 } from "./seal.js";
@@ -30,17 +29,6 @@ export function extractSignerNameFromCerts(certs, sealName) {
     return s;
   }
   return null;
-}
-
-export function extractSignerName(bytes, sealName) {
-  if (!bytes || bytes.length < 20) return null;
-  let certs;
-  try {
-    certs = collectCerts(bytes);
-  } catch (e) {
-    return null;
-  }
-  return extractSignerNameFromCerts(certs, sealName);
 }
 
 export function extractSignatureValue(bytes) {
@@ -317,17 +305,6 @@ export function extractSealAttrsFromTree(root) {
     attrs.notAfter = fallbackGtimes[2];
 
   return attrs;
-}
-
-export function extractSealAttrs(bytes) {
-  if (!bytes || bytes.length < 10) return null;
-  let root = null;
-  try {
-    root = parseTlvTree(bytes);
-  } catch (e) {
-    return null;
-  }
-  return extractSealAttrsFromTree(root);
 }
 
 export function oidName(oid) {

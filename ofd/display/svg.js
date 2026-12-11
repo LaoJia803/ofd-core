@@ -626,10 +626,6 @@ export function renderObjectSync(obj, res, depth = 0) {
   );
 }
 
-export async function renderObject(obj, res, depth = 0) {
-  return renderObjectSync(obj, res, depth);
-}
-
 // 收集图元及其引用的 CompositeGraphicUnit 内的图像/字体，供整页预取
 export function collectObjectResources(obj, res, imgIds, fontIds, seenUnits) {
   if (!obj) return;
@@ -694,10 +690,6 @@ export function getTemplateLayersSync(tpl, ofd) {
   return tpl._parsed.layers;
 }
 
-export async function getTemplateLayers(tpl, ofd) {
-  return getTemplateLayersSync(tpl, ofd);
-}
-
 export function ensurePageParsedSync(ofd, pageIndex) {
   const doc = ofd.document;
   const p = doc.pages[pageIndex];
@@ -705,10 +697,6 @@ export function ensurePageParsedSync(ofd, pageIndex) {
   if (!p._parsed)
     p._parsed = parsePageSync(p.baseLoc, ofd.zip, parseCtxOf(ofd));
   return p._parsed;
-}
-
-export async function ensurePageParsed(ofd, pageIndex) {
-  return ensurePageParsedSync(ofd, pageIndex);
 }
 
 // 渲染印章（StampAnnot）
@@ -806,10 +794,6 @@ export function renderStampSync(stamp, stampIdx) {
   );
 }
 
-export async function renderStamp(stamp, stampIdx) {
-  return renderStampSync(stamp, stampIdx);
-}
-
 export function renderAnnotSync(annot, res) {
   const b = annot.boundary || { x: 0, y: 0, w: 0, h: 0 };
   const rawBlend = String(annot.blendMode || "Normal").toLowerCase();
@@ -830,10 +814,6 @@ export function renderAnnotSync(annot, res) {
       ` fill="none" pointer-events="all" data-link-url="${escapeXml(annot.linkUrl)}"/>`;
   }
   return out;
-}
-
-export async function renderAnnot(annot, res) {
-  return renderAnnotSync(annot, res);
 }
 
 export async function sealToSvgString(sealOfd, widthPx) {

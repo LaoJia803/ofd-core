@@ -1,7 +1,7 @@
 // PDF 对象组装：对象编号、页面树、资源字典、xref 与 trailer。
 import { MM_TO_PT } from "../core/constants.js";
 import { fmtNum } from "../core/util.js";
-import { buildInfo, pdfTextString } from "./docstring.js";
+import { buildInfo } from "./docstring.js";
 
 // pages: [{ w, h, content, images, alphas, shadings, fonts }]
 // regs: { imageReg, alphaReg, shadingReg, fontReg }
@@ -92,8 +92,11 @@ export function assemblePdf(pages, a, b, c) {
       fontRes + gsRes + patRes + xoRes + ' >>';
     emit(pageObjs[i] + ' 0 obj\n<< /Type /Page /Parent ' + pagesObj + ' 0 R /MediaBox ' + media +
       ' /Resources ' + resources + ' /Contents ' + contentObjs[i] + ' 0 R >>\nendobj\n');
-    const contentBytes = enc.encode(p.content);
-    emit(contentObjs[i] + ' 0 obj\n<< /Length ' + contentBytes.length + ' >>\nstream\n');
+    const contentBytes = p.contentBytes || enc.encode(p.content);
+    const streamDict = p.compressed
+      ? '<< /Filter /FlateDecode /Length ' + contentBytes.length + ' >>'
+      : '<< /Length ' + contentBytes.length + ' >>';
+    emit(contentObjs[i] + ' 0 obj\n' + streamDict + '\nstream\n');
     pushBytes(contentBytes);
     pushBytes(streamEnd());
   }
@@ -131,6 +134,12 @@ export function assemblePdf(pages, a, b, c) {
     const cs = im.colorSpace || 'DeviceRGB';
     let dict = '<< /Type /XObject /Subtype /Image /Width ' + im.w + ' /Height ' + im.h +
       ' /ColorSpace /' + cs + ' /BitsPerComponent 8 /Filter /' + im.filter + ' /Length ' + im.data.length;
+    // PNG 直通（ISO 32000-1 §7.4.4.4 Predictor 15）所需的解码参数
+    if (im.decodeParms) {
+      const dp = im.decodeParms;
+      dict += ' /DecodeParms << /Predictor ' + dp.predictor + ' /Colors ' + dp.colors +
+        ' /BitsPerComponent ' + dp.bitsPerComponent + ' /Columns ' + dp.columns + ' >>';
+    }
     // CMYK JPEG 的 Decode 反相（按需，由解码层决定）
     if (im.decode) dict += ' /Decode [' + im.decode.join(' ') + ']';
     if (im.smask) dict += ' /SMask ' + smaskObjs[im.name] + ' 0 R';

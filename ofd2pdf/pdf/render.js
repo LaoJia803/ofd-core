@@ -7,6 +7,7 @@ import { ellipseToCubics, pathToPdf } from "../svg/path.js";
 import { parseClipRef, parseRotate, parseTransform } from "../svg/transform.js";
 import { fmtNum, numList } from "../core/util.js";
 import { encodeChar, ensureFont, isType1Safe, resolveFont } from "./font.js";
+import { HEX2 } from "./docstring.js";
 import { buildShadingDict, gradientAlpha, gradientColorAt, parseGradient } from "./shading.js";
 
 /* ------------------------- 状态与资源 ------------------------- */
@@ -327,6 +328,21 @@ function renderText(el, ctx, parts) {
   parts.push('BT');
   parts.push('/' + fname + ' ' + fmtNum(fontSize) + ' Tf');
   parts.push(fmtNum(fill.r / 255) + ' ' + fmtNum(fill.g / 255) + ' ' + fmtNum(fill.b / 255) + ' rg');
+  const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
+  // 非旋转场景下，文字矩阵前 4 个线性分量在整个 <text> 内恒定，预格式化复用省去逐字 4 次 fmtNum 与数组分配
+  let baseA = m0, baseB = m1, baseC = -m2, baseD = -m3;
+  if (font.italic && font.kind === 'cid') {
+    const t = Math.tan(12 * Math.PI / 180);
+    baseC = baseA * t + baseC;
+    baseD = baseB * t + baseD;
+  }
+  const basePrefix = fmtNum(baseA) + ' ' + fmtNum(baseB) + ' ' + fmtNum(baseC) + ' ' + fmtNum(baseD) + ' ';
+  const isSimpleMat = m1 === 0 && m2 === 0;
+  const isType1 = font.kind === 'type1';
+  const synBold = font.syntheticBold;
+  const boldDx = synBold ? baseA * fontSize * 0.025 : 0;
+  const boldDy = synBold ? baseB * fontSize * 0.025 : 0;
+
   for (let ti = 0; ti < textRuns.length; ti++) {
     const ts = textRuns[ti];
     const txt = ts.text;
@@ -351,17 +367,38 @@ function renderText(el, ctx, parts) {
         const cc = txt.charCodeAt(k);
         if (cc >= 0xd800 && cc <= 0xdfff) { hasSurrogate = true; break; }
       }
-      if (!hasSurrogate) {
+      const xLen = xs.length, yLen = ys.length;
+      const xLast = xLen ? xs[xLen - 1] : 0;
+      const yLast = yLen ? ys[yLen - 1] : 0;
+      if (!hasSurrogate && !rot) {
+        // 常规非旋转 BMP 快路径：零数组分配、零单字符切片、复用线性矩阵前缀
         for (let i = 0; i < txt.length; i++) {
-          const x = i < xs.length ? xs[i] : (xs.length ? xs[xs.length - 1] : 0);
-          const y = i < ys.length ? ys[i] : (ys.length ? ys[ys.length - 1] : 0);
+          const x = i < xLen ? xs[i] : xLast;
+          const y = i < yLen ? ys[i] : yLast;
+          const tx = isSimpleMat ? (m0 * x + m4) : (m0 * x + m2 * y + m4);
+          const ty = isSimpleMat ? (m3 * y + m5) : (m1 * x + m3 * y + m5);
+          const cc = txt.charCodeAt(i);
+          const hex = isType1 ? HEX2[cc & 255] : (HEX2[cc >> 8] + HEX2[cc & 255]);
+          if (!synBold) {
+            parts.push(basePrefix + fmtNum(tx) + ' ' + fmtNum(ty) + ' Tm\n<' + hex + '> Tj');
+          } else {
+            parts.push(
+              basePrefix + fmtNum(tx) + ' ' + fmtNum(ty) + ' Tm\n<' + hex + '> Tj\n' +
+              basePrefix + fmtNum(tx + boldDx) + ' ' + fmtNum(ty + boldDy) + ' Tm\n<' + hex + '> Tj'
+            );
+          }
+        }
+      } else if (!hasSurrogate) {
+        for (let i = 0; i < txt.length; i++) {
+          const x = i < xLen ? xs[i] : xLast;
+          const y = i < yLen ? ys[i] : yLast;
           pushGlyph(parts, font, txt[i], glyphMatrix(m, x, y, font, rot), fontSize);
         }
       } else {
         const chars = Array.from(txt);
         for (let i = 0; i < chars.length; i++) {
-          const x = i < xs.length ? xs[i] : (xs.length ? xs[xs.length - 1] : 0);
-          const y = i < ys.length ? ys[i] : (ys.length ? ys[ys.length - 1] : 0);
+          const x = i < xLen ? xs[i] : xLast;
+          const y = i < yLen ? ys[i] : yLast;
           pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
         }
       }

@@ -16,14 +16,54 @@
     return null;
   }
 
+  // ofd2pdf/image/deflate.js
+  async function deflate(bytes, zlib, level) {
+    if (zlib) {
+      const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const out = zlib.deflateSync(view, { level: level != null ? level : 1 });
+      return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    }
+    if (typeof CompressionStream !== "undefined") {
+      const cs = new CompressionStream("deflate");
+      const writer = cs.writable.getWriter();
+      const writeP = writer.write(bytes);
+      const closeP = writer.close();
+      const chunks = [];
+      let total = 0;
+      const reader = cs.readable.getReader();
+      try {
+        for (; ; ) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          total += value.length;
+        }
+      } finally {
+        reader.releaseLock();
+        writer.releaseLock();
+        await Promise.allSettled([writeP, closeP]);
+      }
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        out.set(c, off);
+        off += c.length;
+      }
+      return out;
+    }
+    throw new Error("当前环境不支持 deflate 压缩");
+  }
+
   // ofd2pdf/core/constants.js
   var MM_TO_PT = 72 / 25.4;
 
   // ofd2pdf/core/util.js
   function fmtNum(v) {
     if (typeof v !== "number" || !isFinite(v)) return "0";
+    if (v === 0) return "0";
+    if ((v | 0) === v) return "" + v;
     const r = Math.round(v * 1e4) / 1e4;
-    return String(r);
+    return r === 0 ? "0" : "" + r;
   }
   function numList(str) {
     if (!str) return [];
@@ -31,6 +71,7 @@
     const len = s.length;
     const out = [];
     let i = 0;
+    let prevStart = -1, prevLen = 0, prevVal = 0;
     while (i < len) {
       while (i < len) {
         const c = s.charCodeAt(i);
@@ -44,7 +85,25 @@
         if (c === 32 || c === 44 || c === 9 || c === 10 || c === 13) break;
         i++;
       }
-      out.push(parseFloat(s.slice(start, i)));
+      const tokLen = i - start;
+      if (prevLen === tokLen && prevStart >= 0) {
+        let same = true;
+        for (let k = 0; k < tokLen; k++) {
+          if (s.charCodeAt(start + k) !== s.charCodeAt(prevStart + k)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) {
+          out.push(prevVal);
+          continue;
+        }
+      }
+      const v = parseFloat(s.slice(start, i));
+      prevStart = start;
+      prevLen = tokLen;
+      prevVal = v;
+      out.push(v);
     }
     return out;
   }
@@ -85,15 +144,20 @@
   }
 
   // ofd2pdf/pdf/docstring.js
+  var HEX2 = new Array(256);
+  for (let i = 0; i < 256; i++) HEX2[i] = (i < 16 ? "0" : "") + i.toString(16);
   function utf16beHex(ch) {
-    let code = ch.codePointAt(0);
-    if (code > 65535) {
-      code -= 65536;
-      const hi = 55296 + (code >> 10);
-      const lo = 56320 + (code & 1023);
-      return hi.toString(16).padStart(4, "0") + lo.toString(16).padStart(4, "0");
+    let code = ch.charCodeAt(0);
+    if (code >= 55296 && code <= 56319 && ch.length > 1) {
+      code = ch.codePointAt(0);
+      if (code > 65535) {
+        code -= 65536;
+        const hi = 55296 + (code >> 10);
+        const lo = 56320 + (code & 1023);
+        return HEX2[hi >> 8] + HEX2[hi & 255] + HEX2[lo >> 8] + HEX2[lo & 255];
+      }
     }
-    return code.toString(16).padStart(4, "0");
+    return HEX2[code >> 8] + HEX2[code & 255];
   }
   function pdfTextString(s) {
     s = String(s);
@@ -212,8 +276,9 @@
       }
       const resources = "<< /ProcSet [/PDF /Text /ImageB /ImageC /ImageI]" + fontRes + gsRes + patRes + xoRes + " >>";
       emit(pageObjs[i] + " 0 obj\n<< /Type /Page /Parent " + pagesObj + " 0 R /MediaBox " + media + " /Resources " + resources + " /Contents " + contentObjs[i] + " 0 R >>\nendobj\n");
-      const contentBytes = enc.encode(p.content);
-      emit(contentObjs[i] + " 0 obj\n<< /Length " + contentBytes.length + " >>\nstream\n");
+      const contentBytes = p.contentBytes || enc.encode(p.content);
+      const streamDict = p.compressed ? "<< /Filter /FlateDecode /Length " + contentBytes.length + " >>" : "<< /Length " + contentBytes.length + " >>";
+      emit(contentObjs[i] + " 0 obj\n" + streamDict + "\nstream\n");
       pushBytes(contentBytes);
       pushBytes(streamEnd());
     }
@@ -239,6 +304,10 @@
       const im = imageReg.get(key);
       const cs = im.colorSpace || "DeviceRGB";
       let dict = "<< /Type /XObject /Subtype /Image /Width " + im.w + " /Height " + im.h + " /ColorSpace /" + cs + " /BitsPerComponent 8 /Filter /" + im.filter + " /Length " + im.data.length;
+      if (im.decodeParms) {
+        const dp = im.decodeParms;
+        dict += " /DecodeParms << /Predictor " + dp.predictor + " /Colors " + dp.colors + " /BitsPerComponent " + dp.bitsPerComponent + " /Columns " + dp.columns + " >>";
+      }
       if (im.decode) dict += " /Decode [" + im.decode.join(" ") + "]";
       if (im.smask) dict += " /SMask " + smaskObjs[im.name] + " 0 R";
       dict += " >>";
@@ -460,44 +529,6 @@
     });
   }
 
-  // ofd2pdf/image/deflate.js
-  async function deflate(bytes, zlib) {
-    if (zlib) {
-      const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const out = zlib.deflateSync(view);
-      return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
-    }
-    if (typeof CompressionStream !== "undefined") {
-      const cs = new CompressionStream("deflate");
-      const writer = cs.writable.getWriter();
-      const writeP = writer.write(bytes);
-      const closeP = writer.close();
-      const chunks = [];
-      let total = 0;
-      const reader = cs.readable.getReader();
-      try {
-        for (; ; ) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          total += value.length;
-        }
-      } finally {
-        reader.releaseLock();
-        writer.releaseLock();
-        await Promise.allSettled([writeP, closeP]);
-      }
-      const out = new Uint8Array(total);
-      let off = 0;
-      for (const c of chunks) {
-        out.set(c, off);
-        off += c.length;
-      }
-      return out;
-    }
-    throw new Error("当前环境不支持 deflate 压缩");
-  }
-
   // ofd2pdf/image/gif.js
   function decodeGif(bytes) {
     if (bytes[0] !== 71 || bytes[1] !== 73 || bytes[2] !== 70) throw new Error("无效 GIF 头");
@@ -694,10 +725,11 @@
   }
 
   // ofd2pdf/image/png.js
-  function decodePng(bytes, zlib) {
-    const sig = [137, 80, 78, 71, 13, 10, 26, 10];
-    for (let i = 0; i < 8; i++) if (bytes[i] !== sig[i]) throw new Error("非 PNG 图像");
-    const readU32 = (b, o2) => (b[o2] << 24 | b[o2 + 1] << 16 | b[o2 + 2] << 8 | b[o2 + 3]) >>> 0;
+  var PNG_SIG = [137, 80, 78, 71, 13, 10, 26, 10];
+  var readU32 = (b, o) => (b[o] << 24 | b[o + 1] << 16 | b[o + 2] << 8 | b[o + 3]) >>> 0;
+  function parsePngChunks(bytes) {
+    if (bytes.length < 24) throw new Error("非 PNG 图像");
+    for (let i = 0; i < 8; i++) if (bytes[i] !== PNG_SIG[i]) throw new Error("非 PNG 图像");
     let pos = 8, w = 0, h = 0, bitDepth = 8, colorType = 2, interlace = 0;
     let palette = null, trns = null;
     const idat = [];
@@ -722,23 +754,43 @@
         break;
       }
     }
+    return { w, h, bitDepth, colorType, interlace, palette, trns, idat };
+  }
+  function concatIdat(idat) {
+    if (idat.length === 1) return idat[0];
+    let totalLen = 0;
+    for (let i = 0; i < idat.length; i++) totalLen += idat[i].length;
+    const raw = new Uint8Array(totalLen);
+    let off = 0;
+    for (let i = 0; i < idat.length; i++) {
+      raw.set(idat[i], off);
+      off += idat[i].length;
+    }
+    return raw;
+  }
+  function tryPassthroughPng(bytes) {
+    const p = parsePngChunks(bytes);
+    if (p.interlace !== 0 || p.bitDepth !== 8 || p.trns || !p.idat.length) return null;
+    if (p.colorType !== 2 && p.colorType !== 0) return null;
+    checkImageSize(p.w, p.h);
+    const colors = p.colorType === 0 ? 1 : 3;
+    return {
+      w: p.w,
+      h: p.h,
+      data: concatIdat(p.idat),
+      filter: "FlateDecode",
+      colorSpace: p.colorType === 0 ? "DeviceGray" : "DeviceRGB",
+      decodeParms: { predictor: 15, colors, bitsPerComponent: 8, columns: p.w },
+      smask: null
+    };
+  }
+  function decodePng(bytes, zlib) {
+    const { w, h, bitDepth, colorType, interlace, palette, trns, idat } = parsePngChunks(bytes);
     if (interlace !== 0 && interlace !== 1) throw new Error("PNG 隔行方式 " + interlace + " 不支持");
     if (bitDepth !== 8 && bitDepth !== 16) throw new Error("PNG 位深 " + bitDepth + " 不支持");
     if ([0, 2, 3, 4, 6].indexOf(colorType) < 0) throw new Error("PNG 颜色类型 " + colorType + " 不支持");
     checkImageSize(w, h);
-    let rawIdat;
-    if (idat.length === 1) {
-      rawIdat = idat[0];
-    } else {
-      let totalLen = 0;
-      for (let i = 0; i < idat.length; i++) totalLen += idat[i].length;
-      rawIdat = new Uint8Array(totalLen);
-      let off = 0;
-      for (let i = 0; i < idat.length; i++) {
-        rawIdat.set(idat[i], off);
-        off += idat[i].length;
-      }
-    }
+    const rawIdat = concatIdat(idat);
     const inflated = zlib.inflateSync(Buffer.from(rawIdat.buffer, rawIdat.byteOffset, rawIdat.byteLength));
     const all = new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
     const ch = colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
@@ -797,19 +849,39 @@
         const passRowBytes = pw * bpp;
         const r = readScanlines(src, ph, passRowBytes);
         src = r.next;
-        for (let py = 0; py < ph; py++) {
-          const rowOff = (y0 + py * dy) * rowBytes;
-          const pOff = py * passRowBytes;
-          for (let px = 0; px < pw; px++) {
-            const o2 = rowOff + (x0 + px * dx) * bpp;
-            const po = pOff + px * bpp;
-            for (let k = 0; k < bpp; k++) recon[o2 + k] = r.buf[po + k];
+        const rBuf = r.buf;
+        if (bpp === 4) {
+          for (let py = 0; py < ph; py++) {
+            let o2 = (y0 + py * dy) * rowBytes + x0 * 4;
+            let po = py * passRowBytes;
+            const step = dx * 4;
+            for (let px = 0; px < pw; px++) {
+              recon[o2] = rBuf[po];
+              recon[o2 + 1] = rBuf[po + 1];
+              recon[o2 + 2] = rBuf[po + 2];
+              recon[o2 + 3] = rBuf[po + 3];
+              o2 += step;
+              po += 4;
+            }
+          }
+        } else {
+          for (let py = 0; py < ph; py++) {
+            const rowOff = (y0 + py * dy) * rowBytes;
+            const pOff = py * passRowBytes;
+            for (let px = 0; px < pw; px++) {
+              const o2 = rowOff + (x0 + px * dx) * bpp;
+              const po = pOff + px * bpp;
+              for (let k = 0; k < bpp; k++) recon[o2 + k] = rBuf[po + k];
+            }
           }
         }
       }
     }
     if (colorType === 2 && bitDepth === 8 && !trns) {
       return { rgb: recon, w, h, hasAlpha: false };
+    }
+    if (colorType === 6 && bitDepth === 8) {
+      return { rgba: recon, w, h, hasAlpha: true };
     }
     const rgba = new Uint8Array(w * h * 4);
     let hasAlpha = false;
@@ -931,7 +1003,7 @@
         im = { w: d.w, h: d.h, data: bytes, filter: "DCTDecode", colorSpace: cs };
         if (cs === "DeviceCMYK" && d.adobe) im.decode = [1, 0, 1, 0, 1, 0, 1, 0];
       } else if (/png$/i.test(mime)) {
-        im = await decodeToXObject(bytes, "image/png", decodePng);
+        im = tryPassthroughPng(bytes) || await decodeToXObject(bytes, "image/png", decodePng);
       } else if (/bmp$/i.test(mime)) {
         im = await decodeToXObject(bytes, "image/bmp", decodeBmp);
       } else if (/gif$/i.test(mime)) {
@@ -1325,14 +1397,20 @@
   }
 
   // ofd2pdf/pdf/font.js
+  var _familyKindCache = /* @__PURE__ */ new Map();
   function familyKind(fam) {
-    const s = String(fam || "").toLowerCase();
-    if (/wingdings|webdings|dingbat|symbol|cmsy|cmex/.test(s)) return "symbol";
-    if (/courier|monospace|consolas|menlo|cmtt|mono\b/.test(s)) return "mono";
-    if (/楷|kai/.test(s)) return "kai";
-    if (/仿宋|fangsong/.test(s)) return "fangsong";
-    if (/黑|hei|yahei|雅黑|sans|arial|helvetica|verdana|calibri|segoe|tahoma|cmss/.test(s)) return "sans";
-    return "serif";
+    const key = String(fam || "");
+    let kind = _familyKindCache.get(key);
+    if (kind !== void 0) return kind;
+    const s = key.toLowerCase();
+    if (/wingdings|webdings|dingbat|symbol|cmsy|cmex/.test(s)) kind = "symbol";
+    else if (/courier|monospace|consolas|menlo|cmtt|mono\b/.test(s)) kind = "mono";
+    else if (/楷|kai/.test(s)) kind = "kai";
+    else if (/仿宋|fangsong/.test(s)) kind = "fangsong";
+    else if (/黑|hei|yahei|雅黑|sans|arial|helvetica|verdana|calibri|segoe|tahoma|cmss/.test(s)) kind = "sans";
+    else kind = "serif";
+    if (_familyKindCache.size < 512) _familyKindCache.set(key, kind);
+    return kind;
   }
   var TYPE1 = {
     mono: ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"],
@@ -1385,13 +1463,15 @@
   }
   function encodeChar(font, ch) {
     if (font.kind === "type1") {
-      return ch.codePointAt(0).toString(16).padStart(2, "0");
+      const c = ch.charCodeAt(0);
+      return c < 256 ? HEX2[c] : ch.codePointAt(0).toString(16).padStart(2, "0");
     }
     return utf16beHex(ch);
   }
   function isType1Safe(text) {
-    for (const ch of String(text)) {
-      const c = ch.codePointAt(0);
+    const s = String(text);
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
       if (c < 32 || c > 126) return false;
     }
     return true;
@@ -1785,6 +1865,19 @@
     parts.push("BT");
     parts.push("/" + fname + " " + fmtNum(fontSize) + " Tf");
     parts.push(fmtNum(fill.r / 255) + " " + fmtNum(fill.g / 255) + " " + fmtNum(fill.b / 255) + " rg");
+    const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
+    let baseA = m0, baseB = m1, baseC = -m2, baseD = -m3;
+    if (font.italic && font.kind === "cid") {
+      const t = Math.tan(12 * Math.PI / 180);
+      baseC = baseA * t + baseC;
+      baseD = baseB * t + baseD;
+    }
+    const basePrefix = fmtNum(baseA) + " " + fmtNum(baseB) + " " + fmtNum(baseC) + " " + fmtNum(baseD) + " ";
+    const isSimpleMat = m1 === 0 && m2 === 0;
+    const isType1 = font.kind === "type1";
+    const synBold = font.syntheticBold;
+    const boldDx = synBold ? baseA * fontSize * 0.025 : 0;
+    const boldDy = synBold ? baseB * fontSize * 0.025 : 0;
     for (let ti = 0; ti < textRuns.length; ti++) {
       const ts = textRuns[ti];
       const txt = ts.text;
@@ -1810,17 +1903,36 @@
             break;
           }
         }
-        if (!hasSurrogate) {
+        const xLen = xs.length, yLen = ys.length;
+        const xLast = xLen ? xs[xLen - 1] : 0;
+        const yLast = yLen ? ys[yLen - 1] : 0;
+        if (!hasSurrogate && !rot) {
           for (let i = 0; i < txt.length; i++) {
-            const x = i < xs.length ? xs[i] : xs.length ? xs[xs.length - 1] : 0;
-            const y = i < ys.length ? ys[i] : ys.length ? ys[ys.length - 1] : 0;
+            const x = i < xLen ? xs[i] : xLast;
+            const y = i < yLen ? ys[i] : yLast;
+            const tx = isSimpleMat ? m0 * x + m4 : m0 * x + m2 * y + m4;
+            const ty = isSimpleMat ? m3 * y + m5 : m1 * x + m3 * y + m5;
+            const cc = txt.charCodeAt(i);
+            const hex = isType1 ? HEX2[cc & 255] : HEX2[cc >> 8] + HEX2[cc & 255];
+            if (!synBold) {
+              parts.push(basePrefix + fmtNum(tx) + " " + fmtNum(ty) + " Tm\n<" + hex + "> Tj");
+            } else {
+              parts.push(
+                basePrefix + fmtNum(tx) + " " + fmtNum(ty) + " Tm\n<" + hex + "> Tj\n" + basePrefix + fmtNum(tx + boldDx) + " " + fmtNum(ty + boldDy) + " Tm\n<" + hex + "> Tj"
+              );
+            }
+          }
+        } else if (!hasSurrogate) {
+          for (let i = 0; i < txt.length; i++) {
+            const x = i < xLen ? xs[i] : xLast;
+            const y = i < yLen ? ys[i] : yLast;
             pushGlyph(parts, font, txt[i], glyphMatrix(m, x, y, font, rot), fontSize);
           }
         } else {
           const chars = Array.from(txt);
           for (let i = 0; i < chars.length; i++) {
-            const x = i < xs.length ? xs[i] : xs.length ? xs[xs.length - 1] : 0;
-            const y = i < ys.length ? ys[i] : ys.length ? ys[ys.length - 1] : 0;
+            const x = i < xLen ? xs[i] : xLast;
+            const y = i < yLen ? ys[i] : yLast;
             pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
           }
         }
@@ -1940,6 +2052,25 @@
   }
 
   // ofd2pdf/index.js
+  var _textEnc = new TextEncoder();
+  async function encodePageContent(content, compress) {
+    const raw = _textEnc.encode(content);
+    if (compress === false || raw.length < 64) {
+      return { contentBytes: raw, compressed: false };
+    }
+    const zlib = nodeZlib();
+    if (!zlib && typeof CompressionStream === "undefined") {
+      return { contentBytes: raw, compressed: false };
+    }
+    try {
+      const zipped = await deflate(raw, zlib, 1);
+      if (zipped.length < raw.length) {
+        return { contentBytes: zipped, compressed: true };
+      }
+    } catch (e) {
+    }
+    return { contentBytes: raw, compressed: false };
+  }
   function pageContext(regs) {
     return {
       imageReg: regs.imageReg,
@@ -1951,11 +2082,13 @@
   function pdfRegs() {
     return { imageReg: /* @__PURE__ */ new Map(), alphaReg: /* @__PURE__ */ new Map(), shadingReg: /* @__PURE__ */ new Map(), fontReg: /* @__PURE__ */ new Map() };
   }
-  function pageEntry(ctx, dims, content) {
+  function pageEntry(ctx, dims, content, encoded) {
     return {
       w: dims.width,
       h: dims.height,
       content,
+      contentBytes: encoded && encoded.contentBytes,
+      compressed: !!(encoded && encoded.compressed),
       images: Array.from(ctx.images),
       alphas: Array.from(ctx.alphas),
       shadings: Array.from(ctx.shadings),
@@ -1968,6 +2101,7 @@
       throw new Error("ofd2pdf.js 需要先加载 ofd.js");
     }
     opts = opts || {};
+    const compress = opts.compress !== false;
     const regs = pdfRegs();
     const pages = [];
     const count = coreFn.getPageCount(ofd);
@@ -1976,16 +2110,19 @@
       const dims = await coreFn.getPageDimensions(ofd, i);
       const ctx = pageContext(regs);
       const content = await svgToContentStream(svg, dims.width, dims.height, ctx);
-      pages.push(pageEntry(ctx, dims, content));
+      const encoded = await encodePageContent(content, compress);
+      pages.push(pageEntry(ctx, dims, content, encoded));
       if (opts.onProgress) opts.onProgress(i + 1, count);
     }
     return assemblePdf(pages, regs, opts);
   }
   async function svgToPdf(svgString, pageWmm, pageHmm, opts) {
+    opts = opts || {};
     const regs = pdfRegs();
     const ctx = pageContext(regs);
     const content = await svgToContentStream(svgString, pageWmm, pageHmm, ctx);
-    const pages = [pageEntry(ctx, { width: pageWmm, height: pageHmm }, content)];
+    const encoded = await encodePageContent(content, opts.compress !== false);
+    const pages = [pageEntry(ctx, { width: pageWmm, height: pageHmm }, content, encoded)];
     return assemblePdf(pages, regs, opts);
   }
   var TOPDF = {

@@ -27,7 +27,7 @@ To assemble it from this repository:
 ```bash
 npm run build:pdf2ofd        # converter artifacts → build/pdf2ofd/ (pdf2ofd.js / pdf2ofd.min.js)
 npm run build:zips           # all three module zips → dist/<version>/, incl. pdf2ofd.zip
-npm run build:pdf2ofd-npm    # npm package → dist/<version>/pdf2ofd/
+npm run build:pdf2ofd-npm    # npm package → dist/<version>/npm/pdf2ofd/
 ```
 
 ### 2. Run from the source tree
@@ -84,25 +84,46 @@ await convertMany([
 ]);
 ```
 
+## Browser usage
+
+In browsers, load `pdfjs-dist` (exposed on `window.pdfjsLib` or passed via `options.pdfjs`) and include `build/pdf2ofd/pdf2ofd.js` (exposes `globalThis.PDF2OFD`):
+
+```html
+<script src="build/pdf2ofd/pdf2ofd.min.js"></script>
+<script type="module">
+  import * as pdfjsLib from './pdfjs/pdf.min.mjs';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs/pdf.worker.min.mjs';
+
+  const pdfBytes = new Uint8Array(await file.arrayBuffer());
+  const ofdBytes = await PDF2OFD.pdfToOfd(pdfBytes, {
+    pdfjs: pdfjsLib,
+    cMapUrl: './pdfjs/cmaps/',
+    standardFontDataUrl: './pdfjs/standard_fonts/',
+    onProgress: (done, total) => console.log(`${done}/${total}`),
+  });
+  // ofdBytes is a Uint8Array ready for OFD.load(ofdBytes) or download
+</script>
+```
+
 ## Exports
 
 | Member | Description |
 | --- | --- |
-| `convert(pdfPath, ofdPath?, options?)` | Main entry, returns the stats object |
-| `convertMany(list, options?)` | Batch conversion, sequential, returns an array of stats objects |
-| `ZipWriter` | Minimal ZIP writer (deflate): `add(name, data)` + `build()` |
-| `encodePng(width, height, rgba)` | RGBA → PNG bytes |
+| `pdfToOfd(pdfBytes, options?)` | Dual-environment entry: accepts `Uint8Array \| ArrayBuffer`, returns `Promise<Uint8Array>` (OFD bytes) |
+| `convert(pdfPath, ofdPath?, options?)` | Node file-path entry, returns the stats object |
+| `convertMany(list, options?)` | Node batch conversion, sequential, returns an array of stats objects |
+| `ZipWriter` | Minimal ZIP writer (deflate): `add(name, data)` + `build()` / `buildAsync()` |
+| `encodePng(width, height, rgba)` | RGBA → PNG bytes (Node synchronous helper) |
 | `PT_TO_MM` | Point-to-millimetre factor `25.4/72` |
 | `version` | Package version |
 
-`options` accepts exactly two fields: `onProgress(done, total)` and `quiet`. There are **no** `cMapUrl` / `maxPages` / `imageWaitMs` / `defaultFont` parameters — pdf.js resource paths are resolved by the package itself via `require.resolve('pdfjs-dist/…')`, so callers never pass paths.
+`options` supports `onProgress(done, total)` and `quiet`, plus `pdfjs`, `cMapUrl`, and `standardFontDataUrl` for browsers (or custom paths). In Node, omitted paths are still resolved automatically via `require.resolve('pdfjs-dist/…')`.
 
 ## Requirements
 
-- **Node.js 18+** (uses `fs`, `zlib`, and dynamic ESM `import()`)
-- **pdfjs-dist ≥ 4** (already in `devDependencies` in the source tree; a peerDependency for the npm package)
-
-This module runs in **Node only**. An earlier version supported browsers too (a `rt` runtime adapter layer plus a Buffer polyfill), but that was removed: without `zlib` the browser path degrades PNG IDAT to zlib stored blocks — roughly 11× larger — and the maintenance cost outweighed the benefit.
+- **Node.js 18+** (`fs`, `zlib`, and dynamic ESM `import()`, injected by the build tail)
+- **Modern browsers** (Chrome 80+ / Edge 80+ / Firefox 113+ / Safari 16.4+, using native `CompressionStream` for PNG and ZIP Deflate compression with zero Buffer polyfill and no size bloat)
+- **pdfjs-dist ≥ 4** (peerDependency in Node; loaded by the host page in browsers with `cmaps/` and `standard_fonts/`)
 
 ## Output layout
 
@@ -295,10 +316,10 @@ The following are **not** synced automatically — handle them manually before p
 | npm package name | `PKG.name` in `build/build-pdf2ofd-npm.js` | Change it if `pdf2ofd` is taken on npmjs |
 | Release-package file stripping | `distTransform()` in `build/common.js` | After changing the structure of `web/viewer.html` / `web/viewer.js` (selectors, events, the test-file default), the regexes stop matching. Assertions now make the build fail loudly instead of silently shipping a broken package |
 
-`npm run build:pdf2ofd-npm` only reassembles `dist/<version>/pdf2ofd/`; it does not publish. Publishing is a separate step:
+`npm run build:pdf2ofd-npm` only reassembles `dist/<version>/npm/pdf2ofd/`; it does not publish. Publishing is a separate step:
 
 ```bash
-cd dist/<version>/pdf2ofd
+cd dist/<version>/npm/pdf2ofd
 npm publish --access public
 ```
 

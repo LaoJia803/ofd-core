@@ -2,235 +2,528 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>ofd2pdf.js 示例 — OFD 转 PDF</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OFD → PDF 浏览器端转换示例</title>
 <style>
   * { box-sizing: border-box; }
-  html, body { height: 100%; }
-  body { margin: 0; font: 14px/1.6 "Microsoft YaHei", sans-serif; background: #f5f7fa; color: #1f2937; display: flex; flex-direction: column; overflow: hidden; }
-  header { background: linear-gradient(135deg, #0b57d0, #0842a0); color: #fff; padding: 8px 16px; flex: none; }
-  header h1 { margin: 0; font-size: 15px; font-weight: 600; }
-  header p { margin: 2px 0 0; font-size: 11px; opacity: .85; }
-  .layout { display: flex; gap: 14px; padding: 14px; flex: 1; min-height: 0; }
-
-  /* 左侧：OFD 预览 + PDF 预览 */
-  .viewer-box { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-  .preview-panel { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); padding: 10px 14px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .preview-panel h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #0b57d0; flex: none; }
-  .preview-body { flex: 1; overflow: auto; min-height: 0; }
-  #svgContainer { display: flex; flex-direction: column; align-items: center; gap: 16px; }
-  #svgContainer svg { max-width: 100%; height: auto; box-shadow: 0 1px 4px rgba(0,0,0,.15); background: #fff; display: block; }
-  .page-wrap { text-align: center; }
-  .page-wrap .page-no { font-size: 12px; color: #9ca3af; margin-bottom: 4px; }
-  #pdfFrame { width: 100%; height: 100%; border: 0; border-radius: 6px; background: #eceff3; display: block; }
-
-  /* 右侧：控制 + 输出 */
-  aside { width: 380px; flex: none; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.06); padding: 10px 14px; flex: none; }
-  .card h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #0b57d0; }
-  .card .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
-  .card select, .card input[type=file] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; transition: border-color .15s, box-shadow .15s; }
-  .card select:focus { outline: 0; border-color: #0b57d0; box-shadow: 0 0 0 3px rgba(11,87,208,.12); }
-  .card select { flex: 1; min-width: 0; }
-  .width-label { font-size: 12px; color: #6b7280; flex: none; }
-  .width-unit { font-size: 11px; color: #9ca3af; flex: none; }
-  .card #widthInput { width: 90px; flex: none; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
-  .card button { padding: 6px 12px; border: 0; border-radius: 6px; background: #0b57d0; color: #fff; cursor: pointer; font-size: 13px; transition: background .15s; }
-  .card button:hover { background: #0842a0; }
-  .card button.sub { background: #e5e7eb; color: #333; }
-  .card button.sub:hover { background: #d1d5db; }
-  .card button:disabled { background: #cbd5e1; cursor: not-allowed; }
-  .card .hint { font-size: 11px; color: #9ca3af; margin-top: 6px; }
-  #progress { display: none; }
-  #progressBar { width: 100%; height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; margin-top: 6px; }
-  #progressInner { height: 100%; width: 0; background: #0b57d0; transition: width .2s; }
-
-  /* 输出区：弹性填满 */
-  #outputCard { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-  #outputCard h2 { flex: none; }
-  #output { flex: 1; overflow: auto; font-family: Consolas, Monaco, monospace; font-size: 12px;
-    background: #0f172a; color: #e2e8f0; border-radius: 6px; padding: 10px; margin: 0; white-space: pre-wrap; word-break: break-all; }
-  .log-ok { color: #4ade80; }
-  .log-err { color: #f87171; }
-  .log-info { color: #93c5fd; }
-  .log-warn { color: #fbbf24; }
-  .log-dim { color: #9ca3af; }
+  body {
+    margin: 0;
+    font: 14px/1.6 "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: #f7f8fa;
+    color: #1f2937;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 26px 20px 48px; }
+  header {
+    margin-bottom: 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+  .sub { color: #6b7280; font-size: 13px; }
+  .nav-links { display: flex; gap: 12px; font-size: 12.5px; }
+  .nav-links a { color: #0b57d0; text-decoration: none; }
+  .nav-links a:hover { text-decoration: underline; }
+  .warn {
+    display: none;
+    width: 100%;
+    margin-top: 8px;
+    padding: 10px 14px;
+    border-radius: 6px;
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    color: #92400e;
+    font-size: 13px;
+  }
+  .panel {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .dropzone {
+    border: 2px dashed #cbd5e1;
+    border-radius: 8px;
+    padding: 26px 18px;
+    text-align: center;
+    background: #fafbfc;
+    transition: border-color .15s, background .15s;
+    cursor: pointer;
+  }
+  .dropzone.over { border-color: #0b57d0; background: #f0f6ff; }
+  .dropzone p { margin: 4px 0; color: #4b5563; font-size: 13.5px; }
+  .dropzone .hint { font-size: 12px; color: #9ca3af; }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-top: 14px;
+  }
+  .btn {
+    appearance: none;
+    border: 0;
+    border-radius: 6px;
+    background: #0b57d0;
+    color: #fff;
+    font-size: 13.5px;
+    font-weight: 600;
+    padding: 9px 18px;
+    cursor: pointer;
+  }
+  .btn:hover { background: #0a4bb8; }
+  .btn:disabled { background: #9db7e8; cursor: not-allowed; }
+  .btn.ghost {
+    background: #fff;
+    color: #0b57d0;
+    border: 1px solid #0b57d0;
+  }
+  .btn.ghost:hover { background: #f0f6ff; }
+  .btn.ghost:disabled { color: #9db7e8; border-color: #9db7e8; background: #fff; }
+  .sample-select {
+    font-size: 13px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid #d1d5db;
+    background: #fff;
+    color: #374151;
+    max-width: 240px;
+  }
+  .chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    color: #4b5563;
+    cursor: pointer;
+    user-select: none;
+  }
+  .status {
+    margin-left: auto;
+    font-size: 13px;
+    color: #4b5563;
+  }
+  .status.err { color: #b91c1c; }
+  .progress-track {
+    margin-top: 12px;
+    height: 6px;
+    border-radius: 999px;
+    background: #eef2f6;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: #0b57d0;
+    transition: width .12s ease;
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .card {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .card .k { font-size: 12px; color: #6b7280; }
+  .card .v {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0b57d0;
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+  .card .n { font-size: 12px; color: #9ca3af; margin-top: 2px; }
+  .preview-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #eef2f6;
+    margin-bottom: 14px;
+  }
+  .preview-bar .title { font-weight: 600; font-size: 14px; margin-right: auto; }
+  .tabs {
+    display: inline-flex;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .tabs button {
+    border: 0;
+    background: #fff;
+    color: #4b5563;
+    font-size: 12.5px;
+    padding: 5px 12px;
+    cursor: pointer;
+  }
+  .tabs button + button { border-left: 1px solid #d1d5db; }
+  .tabs button.active { background: #0b57d0; color: #fff; font-weight: 600; }
+  .preview-bar select, .preview-bar .pager-btn {
+    font-size: 12.5px;
+    padding: 5px 10px;
+    border-radius: 5px;
+    border: 1px solid #d1d5db;
+    background: #fff;
+    color: #374151;
+    cursor: pointer;
+  }
+  .preview-bar .pager-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .preview-bar .page-info {
+    font-size: 12.5px;
+    color: #4b5563;
+    font-variant-numeric: tabular-nums;
+    min-width: 72px;
+    text-align: center;
+  }
+  .stage {
+    min-height: 540px;
+    background: #eef1f5;
+    border-radius: 6px;
+    padding: 18px;
+    overflow: auto;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+  .stage.pdf-mode { padding: 0; overflow: hidden; }
+  .stage .empty {
+    margin: auto;
+    color: #9ca3af;
+    font-size: 13.5px;
+    padding: 20px;
+  }
+  #pdfFrame {
+    width: 100%;
+    height: 620px;
+    border: 0;
+    display: block;
+    background: #eef1f5;
+  }
+  .page-sheet {
+    background: #fff;
+    box-shadow: 0 4px 18px rgba(15, 23, 42, .12);
+    line-height: 0;
+  }
 </style>
 </head>
 <body>
-
-<header>
-  <h1>ofd2pdf.js 示例 — OFD 转 PDF</h1>
-  <p>演示 ofdToPdf 接口：加载 OFD → 逐页渲染 SVG → 映射为 PDF → 下载/预览</p>
-</header>
-
-<div class="layout">
-  <!-- 左：OFD 原页 + PDF 预览 -->
-  <div class="viewer-box">
-    <div class="preview-panel" style="flex:2;">
-      <h2>OFD 原页预览（renderPage）</h2>
-      <div class="preview-body">
-        <div id="svgContainer">
-          <div class="page-no">选择 OFD 文件并点击「加载并转换」</div>
-        </div>
-      </div>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>OFD → PDF 浏览器端转换</h1>
+      <div class="sub">基于 <code>ofd.js</code> + <code>ofd2pdf.js</code>，纯前端将 OFD 逐页映射为矢量 PDF（支持 FlateDecode 内容流压缩），文件不上传服务器。</div>
     </div>
-    <div class="preview-panel" style="flex:3;">
-      <h2>PDF 预览（ofdToPdf 产物）</h2>
-      <div class="preview-body">
-        <iframe id="pdfFrame" title="PDF 预览"></iframe>
-      </div>
+    <nav class="nav-links">
+      <a href="./example-intro.html">工具链介绍</a>
+      <a href="./example-pdf2ofd.html">PDF → OFD</a>
+      <a href="../web/viewer.html">预览器</a>
+    </nav>
+    <div class="warn" id="fileWarn">检测到当前通过 <code>file://</code> 打开，浏览器会拦截内置样例加载。请在仓库根目录启动本地 HTTP 服务（如 <code>npx serve .</code>）后访问 <code>/test/example-ofd2pdf.html</code>，或直接选择本地文件转换。</div>
+  </header>
+
+  <div class="panel">
+    <div class="dropzone" id="dropzone">
+      <p><strong>点击选择 OFD 文件</strong>，或将 <code>.ofd</code> 拖拽到此处</p>
+      <p class="hint">支持矢量路径、文本、图像、渐变、裁剪与印章；转换后可直接预览并下载 .pdf</p>
+      <input type="file" id="fileInput" accept=".ofd,application/ofd" hidden>
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="btnPick">选择本地 OFD</button>
+      <select class="sample-select" id="fileSel" aria-label="内置 OFD 样例">
+        <option value="ofdFile/999.ofd">999.ofd</option>
+        <option value="ofdFile/2.ofd">2.ofd</option>
+        <option value="ofdFile/h.ofd">h.ofd</option>
+        <option value="ofdFile/n.ofd">n.ofd</option>
+      </select>
+      <button class="btn ghost" id="btnSample">转换所选样例</button>
+      <button class="btn ghost" id="btnDownload" disabled>下载 PDF</button>
+      <label class="chk">
+        <input type="checkbox" id="compressChk" checked> 压缩内容流
+      </label>
+      <span class="status" id="status">就绪</span>
+    </div>
+
+    <div class="progress-track"><div class="progress-bar" id="progressBar"></div></div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="k">输入 OFD</div>
+      <div class="v" id="statIn">—</div>
+      <div class="n" id="statName">未选择文件</div>
+    </div>
+    <div class="card">
+      <div class="k">输出 PDF</div>
+      <div class="v" id="statOut">—</div>
+      <div class="n" id="statRatio">FlateDecode 压缩</div>
+    </div>
+    <div class="card">
+      <div class="k">页数</div>
+      <div class="v" id="statPages">—</div>
+      <div class="n">矢量 + 文本保留</div>
+    </div>
+    <div class="card">
+      <div class="k">转换耗时</div>
+      <div class="v" id="statTime">—</div>
+      <div class="n">浏览器本地转换</div>
     </div>
   </div>
 
-  <!-- 右：控制 + 输出 -->
-  <aside>
-    <div class="card">
-      <h2>文件源</h2>
-      <div class="row">
-        <select id="fileSel">
-          <option value="ofdFile/999.ofd">999.ofd</option>
-          <option value="ofdFile/2.ofd">2.ofd</option>
-          <option value="ofdFile/h.ofd">h.ofd</option>
-          <option value="ofdFile/n.ofd">n.ofd</option>
-        </select>
-        <input type="file" id="fileInput" accept=".ofd" style="flex:1;min-width:120px;font-size:12px;">
+  <div class="panel">
+    <div class="preview-bar">
+      <span class="title">转换结果预览</span>
+      <div class="tabs" role="tablist">
+        <button id="tabPdf" class="active" type="button">PDF 产物</button>
+        <button id="tabOfd" type="button">OFD 原页</button>
       </div>
-      <div class="row">
-        <label class="width-label">预览宽度</label>
-        <input type="number" id="widthInput" min="50" step="50" value="" placeholder="自动">
-        <span class="width-unit">px</span>
-      </div>
-      <div class="row">
-        <button id="convertBtn">加载并转换</button>
-        <button id="downloadBtn" class="sub" disabled>下载 PDF</button>
-      </div>
-      <div id="progress">
-        <div id="progressBar"><div id="progressInner"></div></div>
-      </div>
-      <div class="hint">转换在浏览器本地完成，不上传文件。中文文本使用阅读器内置宋体（Type0 字体，无需嵌入）。</div>
+      <button id="btnPrev" class="pager-btn" disabled hidden>上一页</button>
+      <span class="page-info" id="pageInfo" hidden>0 / 0</span>
+      <button id="btnNext" class="pager-btn" disabled hidden>下一页</button>
+      <select id="zoomSelect" disabled hidden>
+        <option value="0.75">75%</option>
+        <option value="1" selected>100%</option>
+        <option value="1.25">125%</option>
+        <option value="1.5">150%</option>
+      </select>
     </div>
-
-    <div class="card" id="outputCard">
-      <h2>输出 <button id="clearBtn" class="sub" style="float:right;padding:2px 8px;font-size:11px;">清空</button></h2>
-      <pre id="output"></pre>
+    <div class="stage" id="stage">
+      <div class="empty">选择本地 OFD 或点击「转换所选样例」，完成后将在此预览生成的 PDF 与 OFD 原页</div>
     </div>
-  </aside>
+  </div>
 </div>
 
 <script src="../build/ofd/ofd.js"></script>
 <script src="../build/ofd2pdf/ofd2pdf.js"></script>
 <script>
   const $ = (id) => document.getElementById(id);
-  const out = $('output');
-  const svgContainer = $('svgContainer');
-  let currentOfd = null;        // 加载后的 ofd 对象
-  let currentPdf = null;        // 转换后的 PDF (Uint8Array)
-  let currentName = '';         // 当前文件名（用于下载命名）
+  const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : (n / 1024).toFixed(1) + " KB";
 
-  // ---------- 输出工具 ----------
-  function log(msg, cls) {
-    const span = document.createElement('span');
-    if (cls) span.className = cls;
-    span.textContent = msg + '\n';
-    out.appendChild(span);
-    out.scrollTop = out.scrollHeight;
+  if (location.protocol === "file:") {
+    $("fileWarn").style.display = "block";
   }
-  function clearLog() { out.innerHTML = ''; }
-
-  // ---------- 文件源 ----------
-  function currentFileSource() {
-    if ($('fileInput').files && $('fileInput').files[0]) return $('fileInput').files[0];
-    return $('fileSel').value;
-  }
-  function sourceName(src) {
-    return typeof src === 'string' ? src.split('/').pop() : src.name;
-  }
-  function inputWidthPx() {
-    const v = parseInt($('widthInput').value, 10);
-    return v > 0 ? v : null;
+  if (typeof OFD !== "undefined" && typeof OFD.setFontBase === "function") {
+    OFD.setFontBase("../font/");
   }
 
-  // ---------- 转换 ----------
-  async function convert() {
-    clearLog();
-    $('downloadBtn').disabled = true;
-    $('pdfFrame').removeAttribute('src');
-    currentPdf = null;
+  let currentOfdDoc = null;
+  let currentPdfBytes = null;
+  let currentPdfUrl = "";
+  let currentName = "output.pdf";
+  let currentPage = 0;
+  let totalPages = 0;
+  let viewMode = "pdf"; // "pdf" | "ofd"
+  let busy = false;
 
-    const src = currentFileSource();
-    currentName = sourceName(src).replace(/\.ofd$/i, '') + '.pdf';
-    log('== OFD.load(\'' + sourceName(src) + '\') ==', 'log-info');
+  function setStatus(text, isErr = false) {
+    $("status").textContent = text;
+    $("status").classList.toggle("err", isErr);
+  }
+
+  function setBusy(flag) {
+    busy = flag;
+    $("btnPick").disabled = flag;
+    $("btnSample").disabled = flag;
+    $("fileSel").disabled = flag;
+    $("compressChk").disabled = flag;
+    $("btnDownload").disabled = flag || !currentPdfBytes;
+  }
+
+  function updateViewControls() {
+    const isOfd = viewMode === "ofd";
+    $("tabPdf").classList.toggle("active", !isOfd);
+    $("tabOfd").classList.toggle("active", isOfd);
+    $("btnPrev").hidden = !isOfd;
+    $("pageInfo").hidden = !isOfd;
+    $("btnNext").hidden = !isOfd;
+    $("zoomSelect").hidden = !isOfd;
+  }
+
+  async function renderStage() {
+    const stage = $("stage");
+    updateViewControls();
+    if (!currentOfdDoc || !currentPdfBytes) {
+      stage.classList.remove("pdf-mode");
+      stage.innerHTML = '<div class="empty">选择本地 OFD 或点击「转换所选样例」，完成后将在此预览生成的 PDF 与 OFD 原页</div>';
+      return;
+    }
+    if (viewMode === "pdf") {
+      stage.classList.add("pdf-mode");
+      stage.innerHTML = "";
+      const iframe = document.createElement("iframe");
+      iframe.id = "pdfFrame";
+      iframe.title = "PDF 预览";
+      iframe.src = currentPdfUrl;
+      stage.appendChild(iframe);
+      return;
+    }
+
+    stage.classList.remove("pdf-mode");
+    currentPage = Math.max(0, Math.min(totalPages - 1, currentPage));
+    const scale = parseFloat($("zoomSelect").value) || 1;
+    const dims = await OFD.getPageDimensions(currentOfdDoc, currentPage);
+    const pxW = Math.round(dims.width * (96 / 25.4) * scale);
+    const svgEl = await OFD.renderPage(currentOfdDoc, currentPage, { width: pxW });
+
+    stage.innerHTML = "";
+    const sheet = document.createElement("div");
+    sheet.className = "page-sheet";
+    sheet.appendChild(svgEl);
+    stage.appendChild(sheet);
+
+    $("pageInfo").textContent = `${currentPage + 1} / ${totalPages}`;
+    $("btnPrev").disabled = currentPage <= 0;
+    $("btnNext").disabled = currentPage >= totalPages - 1;
+    $("zoomSelect").disabled = false;
+  }
+
+  async function convertOfdBytes(ofdBytes, fileName) {
+    if (busy) return;
+    setBusy(true);
+    if (currentPdfUrl) { URL.revokeObjectURL(currentPdfUrl); currentPdfUrl = ""; }
+    currentOfdDoc = null;
+    currentPdfBytes = null;
+    currentPage = 0;
+    totalPages = 0;
+    currentName = fileName.replace(/\.ofd$/i, "") + ".pdf";
+    $("progressBar").style.width = "0%";
+    $("statIn").textContent = fmtBytes(ofdBytes.byteLength);
+    $("statName").textContent = fileName;
+    $("statOut").textContent = "—";
+    $("statPages").textContent = "—";
+    $("statTime").textContent = "—";
+    $("stage").classList.remove("pdf-mode");
+    $("stage").innerHTML = '<div class="empty">正在转换中…</div>';
 
     try {
+      setStatus("正在解析 OFD…");
       const t0 = performance.now();
-      const ofd = await OFD.load(src);
-      currentOfd = ofd;
-      log('加载完成，' + OFD.getPageCount(ofd) + ' 页，耗时 ' + (performance.now() - t0).toFixed(1) + ' ms', 'log-ok');
+      const ofd = await OFD.load(ofdBytes);
+      currentOfdDoc = ofd;
+      totalPages = OFD.getPageCount(ofd);
+      $("statPages").textContent = String(totalPages);
 
-      // 预览 OFD 原页（宽度 = 手动 px 或物理尺寸 mm×96/25.4）
-      svgContainer.innerHTML = '';
-      const manual = inputWidthPx();
-      const count = OFD.getPageCount(ofd);
-      for (let i = 0; i < count; i++) {
-        const dim = await OFD.getPageDimensions(ofd, i);
-        const pxW = manual || Math.round(dim.width * (96 / 25.4));
-        const wrap = document.createElement('div');
-        wrap.className = 'page-wrap';
-        const no = document.createElement('div');
-        no.className = 'page-no';
-        no.textContent = '第 ' + (i + 1) + ' / ' + count + ' 页 · ' + dim.width + '×' + dim.height + 'mm';
-        wrap.appendChild(no);
-        wrap.appendChild(await OFD.renderPage(ofd, i, { width: pxW }));
-        svgContainer.appendChild(wrap);
-      }
-
-      // 转换
-      log('\n== TOPDF.ofdToPdf(ofd, { title }) ==', 'log-info');
-      $('progress').style.display = 'block';
-      $('progressInner').style.width = '0';
-      const t1 = performance.now();
-      const pdf = await TOPDF.ofdToPdf(ofd, {
+      const compress = $("compressChk").checked;
+      setStatus("正在转换 OFD → PDF…");
+      const pdfBytes = await TOPDF.ofdToPdf(ofd, {
         title: currentName,
-        onProgress: (done, total) => {
-          $('progressInner').style.width = Math.round(done / total * 100) + '%';
-        }
+        compress,
+        onProgress(done, total) {
+          const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+          $("progressBar").style.width = pct + "%";
+          setStatus(`正在转换：第 ${done} / ${total} 页`);
+        },
       });
-      const cost = (performance.now() - t1).toFixed(1);
-      $('progress').style.display = 'none';
-      currentPdf = pdf;
-      log('转换完成：' + (pdf.length / 1024).toFixed(1) + ' KB，' + count + ' 页，耗时 ' + cost + ' ms', 'log-ok');
+      const dt = performance.now() - t0;
 
-      // PDF 预览（浏览器内建 PDF 阅读器渲染 blob）
-      const blob = new Blob([pdf], { type: 'application/pdf' });
-      $('pdfFrame').src = URL.createObjectURL(blob);
-      $('downloadBtn').disabled = false;
-      log('已生成 PDF 预览。若浏览器未内嵌阅读器，可点击「下载 PDF」查看。', 'log-dim');
+      currentPdfBytes = pdfBytes;
+      currentPdfUrl = URL.createObjectURL(new Blob([pdfBytes], { type: "application/pdf" }));
+      $("progressBar").style.width = "100%";
+      $("statOut").textContent = fmtBytes(pdfBytes.byteLength);
+      $("statRatio").textContent = `${compress ? "Flate 压缩" : "未压缩"} · 约为原 OFD 的 ${((pdfBytes.byteLength / ofdBytes.byteLength) * 100).toFixed(0)}%`;
+      $("statTime").textContent = dt >= 1000 ? (dt / 1000).toFixed(2) + " s" : dt.toFixed(0) + " ms";
+
+      await renderStage();
+      setStatus(`转换完成（${totalPages} 页，${dt >= 1000 ? (dt / 1000).toFixed(2) + " s" : dt.toFixed(0) + " ms"}）`);
     } catch (e) {
-      $('progress').style.display = 'none';
-      log('失败：' + e.message, 'log-err');
+      console.error(e);
+      setStatus("转换失败：" + ((e && e.message) || String(e)), true);
+      $("stage").classList.remove("pdf-mode");
+      $("stage").innerHTML = '<div class="empty">转换失败，请打开控制台查看详情</div>';
+    } finally {
+      setBusy(false);
     }
   }
 
-  function download() {
-    if (!currentPdf) return;
-    const blob = new Blob([currentPdf], { type: 'application/pdf' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = currentName;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    log('已下载：' + currentName, 'log-ok');
+  async function handleFile(file) {
+    if (!file) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    await convertOfdBytes(buf, file.name);
   }
 
-  // ---------- 事件绑定 ----------
-  $('convertBtn').addEventListener('click', convert);
-  $('downloadBtn').addEventListener('click', download);
-  $('clearBtn').addEventListener('click', clearLog);
-  $('fileSel').addEventListener('change', () => { $('fileInput').value = ''; });
+  // 加载仓库全部样本到下拉框
+  fetch("ofdFile/samples.json")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((list) => {
+      if (!Array.isArray(list) || !list.length) return;
+      const sel = $("fileSel");
+      const prev = sel.value;
+      sel.innerHTML = "";
+      for (const name of list) {
+        const opt = document.createElement("option");
+        opt.value = "ofdFile/" + name;
+        opt.textContent = name;
+        sel.appendChild(opt);
+      }
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    })
+    .catch(() => {});
 
-  log('就绪。选择 OFD 文件后点击「加载并转换」，产物 PDF 会在右侧内嵌预览并支持下载。', 'log-info');
-  log('可用 API：TOPDF.ofdToPdf / TOPDF.svgToPdf', 'log-dim');
+  // 事件绑定
+  const dropzone = $("dropzone");
+  const fileInput = $("fileInput");
+
+  dropzone.addEventListener("click", () => !busy && fileInput.click());
+  $("btnPick").addEventListener("click", () => !busy && fileInput.click());
+  fileInput.addEventListener("change", () => {
+    const f = fileInput.files && fileInput.files[0];
+    fileInput.value = "";
+    if (f) handleFile(f);
+  });
+
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("over");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("over"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("over");
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) handleFile(f);
+  });
+
+  $("btnSample").addEventListener("click", async () => {
+    if (busy) return;
+    const url = $("fileSel").value;
+    const name = url.split("/").pop();
+    try {
+      setStatus("正在下载内置 OFD 样例…");
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      await convertOfdBytes(buf, name);
+    } catch (e) {
+      setStatus("加载样例失败：" + ((e && e.message) || String(e)), true);
+    }
+  });
+
+  $("btnDownload").addEventListener("click", () => {
+    if (!currentPdfBytes) return;
+    const url = URL.createObjectURL(new Blob([currentPdfBytes], { type: "application/pdf" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = currentName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  $("tabPdf").addEventListener("click", () => { viewMode = "pdf"; renderStage(); });
+  $("tabOfd").addEventListener("click", () => { viewMode = "ofd"; renderStage(); });
+  $("btnPrev").addEventListener("click", () => { currentPage--; renderStage(); });
+  $("btnNext").addEventListener("click", () => { currentPage++; renderStage(); });
+  $("zoomSelect").addEventListener("change", () => renderStage());
 </script>
 </body>
 </html>
-

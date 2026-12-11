@@ -1,15 +1,22 @@
 // PDF 字符串与文档信息字典。
 /* ------------------------- 文本编码 ------------------------- */
+// 预计算 0..255 两位小写十六进制查表，避免每个字符反复 toString(16).padStart()
+export const HEX2 = new Array(256);
+for (let i = 0; i < 256; i++) HEX2[i] = (i < 16 ? '0' : '') + i.toString(16);
+
 // 单个码点 → UTF-16BE 十六进制（UniGB-UCS2-H 的 Tj 字符串）
 export function utf16beHex(ch) {
-  let code = ch.codePointAt(0);
-  if (code > 0xFFFF) {
-    code -= 0x10000;
-    const hi = 0xD800 + (code >> 10);
-    const lo = 0xDC00 + (code & 0x3FF);
-    return hi.toString(16).padStart(4, '0') + lo.toString(16).padStart(4, '0');
+  let code = ch.charCodeAt(0);
+  if (code >= 0xD800 && code <= 0xDBFF && ch.length > 1) {
+    code = ch.codePointAt(0);
+    if (code > 0xFFFF) {
+      code -= 0x10000;
+      const hi = 0xD800 + (code >> 10);
+      const lo = 0xDC00 + (code & 0x3FF);
+      return HEX2[hi >> 8] + HEX2[hi & 255] + HEX2[lo >> 8] + HEX2[lo & 255];
+    }
   }
-  return code.toString(16).padStart(4, '0');
+  return HEX2[code >> 8] + HEX2[code & 255];
 }
 
 /* ------------------------- PDF 组装 ------------------------- */

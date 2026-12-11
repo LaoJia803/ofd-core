@@ -293,7 +293,3 @@ export function ensureImageDataUrlSync(mm) {
   }
   return mm.dataUrl;
 }
-
-export async function ensureImageDataUrl(mm) {
-  return ensureImageDataUrlSync(mm);
-}

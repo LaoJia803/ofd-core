@@ -1,35 +1,23 @@
-// 最小 ZIP 写入器：store/deflate、CRC32、中央目录。
-import zlib from "node:zlib";
+// 最小 ZIP 写入器：store/deflate、CRC32、中央目录（Node + 浏览器双端通用）。
+import { concatBytes, crc32, deflateRawAsync, deflateRawSync, utf8Bytes } from "../core/platform.js";
 
-// ---------------------------------------------------------------------------
-// CRC32（ZIP 条目与 PNG 分块共用同一多项式）
-// ---------------------------------------------------------------------------
-const CRC_TABLE = (() => {
-  const t = new Int32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c;
-  }
-  return t;
-})();
-export function crc32(buf, initial) {
-  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf, initial) >>> 0;
-  let c = initial !== undefined ? ~initial : ~0;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return ~c >>> 0;
-}
+export { crc32 };
 
-// ---------------------------------------------------------------------------
-// 最小 ZIP 写入器（deflate / store）
-// ---------------------------------------------------------------------------
-// 字符串 -> UTF-8 字节
-function toBytes(s) {
-  return Buffer.from(s, 'utf8');
-}
 // 已压缩的图片格式再走 deflate 收益几乎为零且耗 CPU，改用 Stored（method 0）直存
 function isPrecompressed(name) {
   return /\.(?:png|jpe?g|webp|gif)$/i.test(name);
+}
+
+function w16le(u8, off, v) {
+  u8[off] = v & 0xff;
+  u8[off + 1] = (v >>> 8) & 0xff;
+}
+
+function w32le(u8, off, v) {
+  u8[off] = v & 0xff;
+  u8[off + 1] = (v >>> 8) & 0xff;
+  u8[off + 2] = (v >>> 16) & 0xff;
+  u8[off + 3] = (v >>> 24) & 0xff;
 }
 
 export class ZipWriter {
@@ -37,71 +25,87 @@ export class ZipWriter {
     this.entries = [];
   }
   add(name, data) {
-    if (typeof data === 'string') data = toBytes(data);
-    else if (typeof Buffer !== 'undefined' && !(data instanceof Buffer) && !(data instanceof Uint8Array))
-      data = Buffer.from(data);
-    this.entries.push({ rawName: name, name: toBytes(name), data });
+    if (typeof data === 'string') data = utf8Bytes(data);
+    else if (!(data instanceof Uint8Array)) data = new Uint8Array(data);
+    this.entries.push({ rawName: name, name: utf8Bytes(name), data });
   }
-  // 组装 ZIP 字节流。
-  build() {
+  _packEntries(prepared) {
     const chunks = [];
     const central = [];
     let offset = 0;
-    for (const e of this.entries) {
-      const store = isPrecompressed(e.rawName);
-      const method = store ? 0 : 8;
-      // 非预压缩内容用默认级别 6（相对 level 9 提速数倍、体积几乎无差异）
-      const comp = store ? e.data : zlib.deflateRawSync(e.data, { level: 6 });
-      const crc = crc32(e.data);
+    for (let i = 0; i < prepared.length; i++) {
+      const { e, method, comp, crc } = prepared[i];
       const nameLen = e.name.length;
-      const local = Buffer.alloc(30);
-      local.writeUInt32LE(0x04034b50, 0);
-      local.writeUInt16LE(20, 4); // version needed
-      local.writeUInt16LE(0x0800, 6); // flags: UTF-8 names
-      local.writeUInt16LE(method, 8); // method: 0=store, 8=deflate
-      local.writeUInt16LE(0, 10); // time
-      local.writeUInt16LE(0, 12); // date
-      local.writeUInt32LE(crc, 14);
-      local.writeUInt32LE(comp.length, 18);
-      local.writeUInt32LE(e.data.length, 22);
-      local.writeUInt16LE(nameLen, 26);
-      local.writeUInt16LE(0, 28);
+      const local = new Uint8Array(30);
+      w32le(local, 0, 0x04034b50);
+      w16le(local, 4, 20); // version needed
+      w16le(local, 6, 0x0800); // flags: UTF-8 names
+      w16le(local, 8, method); // method: 0=store, 8=deflate
+      w16le(local, 10, 0); // time
+      w16le(local, 12, 0); // date
+      w32le(local, 14, crc);
+      w32le(local, 18, comp.length);
+      w32le(local, 22, e.data.length);
+      w16le(local, 26, nameLen);
+      w16le(local, 28, 0);
       chunks.push(local, e.name, comp);
 
-      const cd = Buffer.alloc(46);
-      cd.writeUInt32LE(0x02014b50, 0);
-      cd.writeUInt16LE(20, 4);
-      cd.writeUInt16LE(20, 6);
-      cd.writeUInt16LE(0x0800, 8);
-      cd.writeUInt16LE(method, 10);
-      cd.writeUInt16LE(0, 12);
-      cd.writeUInt16LE(0, 14);
-      cd.writeUInt32LE(crc, 16);
-      cd.writeUInt32LE(comp.length, 20);
-      cd.writeUInt32LE(e.data.length, 24);
-      cd.writeUInt16LE(nameLen, 28);
-      cd.writeUInt16LE(0, 30);
-      cd.writeUInt16LE(0, 32);
-      cd.writeUInt16LE(0, 34);
-      cd.writeUInt16LE(0, 36);
-      cd.writeUInt32LE(0, 38);
-      cd.writeUInt32LE(offset, 42);
+      const cd = new Uint8Array(46);
+      w32le(cd, 0, 0x02014b50);
+      w16le(cd, 4, 20);
+      w16le(cd, 6, 20);
+      w16le(cd, 8, 0x0800);
+      w16le(cd, 10, method);
+      w16le(cd, 12, 0);
+      w16le(cd, 14, 0);
+      w32le(cd, 16, crc);
+      w32le(cd, 20, comp.length);
+      w32le(cd, 24, e.data.length);
+      w16le(cd, 28, nameLen);
+      w16le(cd, 30, 0);
+      w16le(cd, 32, 0);
+      w16le(cd, 34, 0);
+      w16le(cd, 36, 0);
+      w32le(cd, 38, 0);
+      w32le(cd, 42, offset);
       central.push(cd, e.name);
 
       offset += local.length + nameLen + comp.length;
     }
     const cdStart = offset;
     let cdSize = 0;
-    for (const c of central) cdSize += c.length;
-    const eocd = Buffer.alloc(22);
-    eocd.writeUInt32LE(0x06054b50, 0);
-    eocd.writeUInt16LE(0, 4);
-    eocd.writeUInt16LE(0, 6);
-    eocd.writeUInt16LE(this.entries.length, 8);
-    eocd.writeUInt16LE(this.entries.length, 10);
-    eocd.writeUInt32LE(cdSize, 12);
-    eocd.writeUInt32LE(cdStart, 16);
-    eocd.writeUInt16LE(0, 20);
-    return Buffer.concat([...chunks, ...central, eocd]);
+    for (let i = 0; i < central.length; i++) cdSize += central[i].length;
+    const eocd = new Uint8Array(22);
+    w32le(eocd, 0, 0x06054b50);
+    w16le(eocd, 4, 0);
+    w16le(eocd, 6, 0);
+    w16le(eocd, 8, this.entries.length);
+    w16le(eocd, 10, this.entries.length);
+    w32le(eocd, 12, cdSize);
+    w32le(eocd, 16, cdStart);
+    w16le(eocd, 20, 0);
+    return concatBytes([...chunks, ...central, eocd]);
+  }
+  // 同步组装 ZIP 字节流（Node 侧兼容接口）。
+  build() {
+    const prepared = this.entries.map((e) => {
+      const store = isPrecompressed(e.rawName);
+      const method = store ? 0 : 8;
+      const comp = store ? e.data : deflateRawSync(e.data, 4);
+      return { e, method, comp, crc: crc32(e.data) };
+    });
+    return this._packEntries(prepared);
+  }
+  // 异步组装 ZIP 字节流（Node 多核线程池 + 浏览器 CompressionStream 通用）。
+  async buildAsync() {
+    const prepared = await Promise.all(
+      this.entries.map(async (e) => {
+        const store = isPrecompressed(e.rawName);
+        const method = store ? 0 : 8;
+        const comp = store ? e.data : await deflateRawAsync(e.data, 4);
+        return { e, method, comp, crc: crc32(e.data) };
+      }),
+    );
+    return this._packEntries(prepared);
   }
 }

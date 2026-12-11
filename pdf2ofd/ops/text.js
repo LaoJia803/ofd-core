@@ -16,10 +16,6 @@ export function advanceLine(st, x, y) {
   ts.tm = ts.tlm.slice();
 }
 
-export function nextLine(st) {
-  advanceLine(st, 0, -st.gs.leading);
-}
-
 export function ensureFont(ctx, loadedName) {
   if (!loadedName) return 0;
   if (ctx.fontResMap.has(loadedName)) return ctx.fontResMap.get(loadedName);

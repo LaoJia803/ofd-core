@@ -344,13 +344,6 @@ export function getFontCmap(fontName) {
   return cm && cm.size ? cm : null;
 }
 
-export function hasGlyphFor(fontName, codePoint) {
-  const cm = fontCmapCache.get(fontName);
-  if (!cm) return true; // 无信息 -> 不干预，保持原有行为
-  if (!cm.size) return true;
-  return cm.has(codePoint);
-}
-
 async function loadFontFace(familyName, fontId) {
   if (
     typeof FontFace === "undefined" ||
@@ -547,9 +540,5 @@ export function registerEmbeddedFonts(fonts) {
 
 export function setFontBase(base) {
   fontBase = base || "";
-}
-
-function getEmbeddedFontNames() {
-  return Array.from(embeddedFontMap.keys());
 }
 

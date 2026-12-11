@@ -27,7 +27,7 @@ npm install pdf2ofd pdfjs-dist
 ```bash
 npm run build:pdf2ofd        # 转换器产物 → build/pdf2ofd/（pdf2ofd.js / pdf2ofd.min.js）
 npm run build:zips           # 三个模块各自打 zip → dist/<版本>/，含 pdf2ofd.zip
-npm run build:pdf2ofd-npm    # npm 包 → dist/<版本>/pdf2ofd/
+npm run build:pdf2ofd-npm    # npm 包 → dist/<版本>/npm/pdf2ofd/
 ```
 
 ### 二、源码树直接跑
@@ -84,25 +84,46 @@ await convertMany([
 ]);
 ```
 
+## 浏览器调用
+
+浏览器中需先加载 `pdfjs-dist`（挂载到 `window.pdfjsLib` 或通过 `options.pdfjs` 传入），再引入 `build/pdf2ofd/pdf2ofd.js`（挂载全局 `PDF2OFD`）：
+
+```html
+<script src="build/pdf2ofd/pdf2ofd.min.js"></script>
+<script type="module">
+  import * as pdfjsLib from './pdfjs/pdf.min.mjs';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs/pdf.worker.min.mjs';
+
+  const pdfBytes = new Uint8Array(await file.arrayBuffer());
+  const ofdBytes = await PDF2OFD.pdfToOfd(pdfBytes, {
+    pdfjs: pdfjsLib,
+    cMapUrl: './pdfjs/cmaps/',
+    standardFontDataUrl: './pdfjs/standard_fonts/',
+    onProgress: (done, total) => console.log(`${done}/${total}`),
+  });
+  // ofdBytes 为 Uint8Array，可直接传给 OFD.load(ofdBytes) 预览或保存下载
+</script>
+```
+
 ## 导出成员
 
 | 成员 | 说明 |
 | --- | --- |
-| `convert(pdfPath, ofdPath?, options?)` | 主转换函数，返回统计对象 |
-| `convertMany(list, options?)` | 批量转换，顺序执行，返回统计对象数组 |
-| `ZipWriter` | 最小 ZIP 写入器（deflate），`add(name, data)` + `build()` |
-| `encodePng(width, height, rgba)` | RGBA → PNG 字节 |
+| `pdfToOfd(pdfBytes, options?)` | 双端核心接口：接收 `Uint8Array \| ArrayBuffer`，返回 `Promise<Uint8Array>`（OFD 字节） |
+| `convert(pdfPath, ofdPath?, options?)` | Node 文件路径转换函数，返回统计对象 |
+| `convertMany(list, options?)` | Node 批量转换，顺序执行，返回统计对象数组 |
+| `ZipWriter` | 最小 ZIP 写入器（deflate），`add(name, data)` + `build()` / `buildAsync()` |
+| `encodePng(width, height, rgba)` | RGBA → PNG 字节（Node 同步接口） |
 | `PT_TO_MM` | 点到毫米换算系数 `25.4/72` |
 | `version` | 包版本号 |
 
-`options` 只支持两个字段：`onProgress(done, total)` 与 `quiet`。**没有** `cMapUrl` / `maxPages` / `imageWaitMs` / `defaultFont` 等参数 —— pdf.js 的资源路径由包内按 `require.resolve('pdfjs-dist/…')` 自行解析，不依赖调用方传路径。
+`options` 支持字段：`onProgress(done, total)`、`quiet`；浏览器环境（或需要覆盖默认路径时）还支持 `pdfjs`、`cMapUrl` 与 `standardFontDataUrl`。Node 环境下未传入时，仍由包内按 `require.resolve('pdfjs-dist/…')` 自动解析。
 
 ## 环境要求
 
-- **Node.js 18+**（用到 `fs` / `zlib` / ESM 动态 `import()`）
-- **pdfjs-dist ≥ 4**（源码树里已在 `devDependencies`，npm 包里是 peerDependency）
-
-本模块**仅在 Node 环境运行**。早期版本做过浏览器双端支持（`rt` 运行时适配层 + Buffer polyfill），已按需求移除 —— 浏览器缺少 `zlib`，PNG 的 IDAT 只能退化成zlib 存储模式（体积膨胀十余倍），维护成本高于收益。
+- **Node.js 18+**（`fs` / `zlib` / ESM 动态 `import()`，由打包收尾段自动注入）
+- **现代浏览器**（Chrome 80+ / Edge 80+ / Firefox 113+ / Safari 16.4+，使用原生 `CompressionStream` 完成 PNG 与 ZIP 的 Deflate 压缩，零 Buffer polyfill、不产生体积膨胀）
+- **pdfjs-dist ≥ 4**（Node 侧为 peerDependency；浏览器侧由调用方加载并配置 `cmaps/`、`standard_fonts/`）
 
 ## 产物结构
 
@@ -295,10 +316,10 @@ node build/pdf2ofd/pdf2ofd.js test/<你的样本>.pdf
 | npm 包名 | `build/build-pdf2ofd-npm.js` 的 `PKG.name` | `pdf2ofd` 在 npmjs 上已被占用时需改名 |
 | 发行包的文件剥离 | `build/common.js` 的 `distTransform()` | 改了 `web/viewer.html` / `web/viewer.js` 的结构（选择器、事件、测试文件默认值）后，正则会失配。已加断言，构建会报错提示，不会静默发坏包 |
 
-`npm run build:pdf2ofd-npm` 只重新组装 `dist/<版本>/pdf2ofd/`，不发布。发布是独立动作：
+`npm run build:pdf2ofd-npm` 只重新组装 `dist/<版本>/npm/pdf2ofd/`，不发布。发布是独立动作：
 
 ```bash
-cd dist/<版本>/pdf2ofd
+cd dist/<版本>/npm/pdf2ofd
 npm publish --access public
 ```
 

@@ -964,13 +964,13 @@ const TOPDF = require('ofd2pdf');
     <div class="mod-head">
       <span class="idx">04</span>
       <h2><span class="mono">pdf2ofd</span> 反向转换</h2>
-      <span class="tag">node ≥ 18</span>
+      <span class="tag">browser + node ≥ 18</span>
     </div>
-    <p class="lede">把 PDF 转成 OFD 包，保留矢量路径、文本、图像与渐变。依赖 Node 文件系统和 pdf.js，只能在 Node 或命令行里运行。</p>
+    <p class="lede">把 PDF 转成 OFD 包，保留矢量路径、文本、内嵌字体、图像与渐变。支持浏览器（原生 CompressionStream）与 Node 命令行双端运行，详见 <a href="./example-pdf2ofd.html">浏览器端转换示例</a>。</p>
 
     <div class="facts">
-      <div class="fact"><span class="k">产物</span><span class="v">build/pdf2ofd/pdf2ofd.js</span></div>
-      <div class="fact"><span class="k">全局名</span><span class="v">无（CommonJS）</span></div>
+      <div class="fact"><span class="k">产物</span><span class="v">build/pdf2ofd/pdf2ofd.min.js</span></div>
+      <div class="fact"><span class="k">全局名</span><span class="v">PDF2OFD</span></div>
       <div class="fact"><span class="k">npm 包</span><span class="v">pdf2ofd</span></div>
       <div class="fact"><span class="k">运行时依赖</span><span class="v">pdfjs-dist ≥ 4</span></div>
     </div>
@@ -980,8 +980,29 @@ const TOPDF = require('ofd2pdf');
 
       <article class="code">
         <div class="code-head">
-          <span class="code-title">npm 安装、命令行与批量</span>
-          <span class="ifaces">convert / convertMany / version</span>
+          <span class="code-title">浏览器端内存转换</span>
+          <span class="ifaces">PDF2OFD.pdfToOfd</span>
+          <button class="copy" type="button">复制</button>
+        </div>
+        <pre><code>&lt;script src="build/pdf2ofd/pdf2ofd.min.js"&gt;&lt;/script&gt;
+&lt;script type="module"&gt;
+  import * as pdfjsLib from './pdfjs/pdf.min.mjs';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs/pdf.worker.min.mjs';
+
+  const ofdBytes = await PDF2OFD.pdfToOfd(pdfUint8Array, {
+    pdfjs: pdfjsLib,
+    cMapUrl: './pdfjs/cmaps/',
+    standardFontDataUrl: './pdfjs/standard_fonts/',
+    onProgress: (done, total) =&gt; console.log(done + '/' + total),
+  });
+  // 返回 Uint8Array，可直接传给 OFD.load(ofdBytes) 预览或下载
+&lt;/script&gt;</code></pre>
+      </article>
+
+      <article class="code">
+        <div class="code-head">
+          <span class="code-title">Node 命令行与批量</span>
+          <span class="ifaces">convert / convertMany / pdfToOfd / version</span>
           <button class="copy" type="button">复制</button>
         </div>
         <pre><code>npm install pdf2ofd pdfjs-dist
@@ -1044,7 +1065,7 @@ const bytes = zip.build();</code></pre>
             <span class="chip on">Firefox 113+</span>
             <span class="chip on">Safari 16.4+</span>
           </div>
-          <p>ZIP 解压依赖原生的 DecompressionStream。低于上面列出的版本打不开 OFD。</p>
+          <p>OFD 解析内置纯 JS Deflate 解压，无需 DecompressionStream，现代 ES2020+ 浏览器均可预览；浏览器端使用 ofd2pdf / pdf2ofd 压缩依赖原生 CompressionStream（上述最低版本）。</p>
         </div>
       </div>
       <div class="spec-row">
@@ -1054,7 +1075,7 @@ const bytes = zip.build();</code></pre>
             <span class="chip on">ofd-core / ofd2pdf：Node ≥19</span>
             <span class="chip on">pdf2ofd：Node ≥18</span>
           </div>
-          <p>ofd-core 和 ofd2pdf 需要全局的 crypto.getRandomValues。pdf2ofd 只能在 Node 里运行。</p>
+          <p>ofd-core 和 ofd2pdf 需要全局的 crypto.getRandomValues；pdf2ofd 支持浏览器与 Node 双端运行。</p>
         </div>
       </div>
       <div class="spec-row">
@@ -1092,8 +1113,8 @@ const bytes = zip.build();</code></pre>
       <div class="spec-row">
         <div class="spec-name">pdf2ofd</div>
         <div class="spec-body">
-          <div class="chips"><span class="chip off">浏览器不可用</span></div>
-          <p>依赖 Node 文件系统和 pdf.js，浏览器里不可用。</p>
+          <div class="chips"><span class="chip off">beta</span><span class="chip">需加载 pdfjs-dist</span></div>
+          <p>支持浏览器（需配合 pdfjs-dist 与 cmaps）与 Node 双端运行，复杂表单/注释/Type3 字体暂不支持。</p>
         </div>
       </div>
       <div class="spec-row">
@@ -1113,8 +1134,8 @@ const bytes = zip.build();</code></pre>
 
 </main>
 
-<script src="../build/ofd/ofd.min.js?v=44"></script>
-<script src="../build/ofd2pdf/ofd2pdf.js?v=29"></script>
+<script src="../build/ofd/ofd.min.js"></script>
+<script src="../build/ofd2pdf/ofd2pdf.js"></script>
 <script>
 (function () {
   "use strict";

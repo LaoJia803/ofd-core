@@ -19,7 +19,7 @@ Two shapes come out of the same build:
 | --- | --- | --- |
 | Repository artifact | `npm run build:ofd` | `build/ofd/ofd.js` + `build/ofd/ofd.min.js` |
 | Module zip | `npm run build:zips` | `dist/<version>/ofd.zip` (contains `ofd/ofd.js` + `ofd/ofd.min.js`; builds all three modules first) |
-| npm package (`ofd-core`) | `npm run build:ofd-npm` | `dist/<version>/ofd/` (`lib/ofd.js` + `lib/ofd.min.js`, generated `package.json` / `README.md` / `LICENSE`) |
+| npm package (`ofd-core`) | `npm run build:ofd-npm` | `dist/<version>/npm/ofd/` (`lib/ofd.js` + `lib/ofd.min.js`, generated `package.json` / `README.md` / `LICENSE`) |
 
 ## Quick start
 
@@ -462,7 +462,7 @@ ofd2pdf/                OFD → PDF library source, module 2 (ES modules; bundle
 ├─ svg/                 XML parsing, transforms, path conversion
 └─ image/               PNG / BMP / GIF / JPEG decoding, XObject emission (xobject.js owns the size guard)
 
-pdf2ofd/                PDF → OFD library source, module 3 (ES modules, Node only; bundled to build/pdf2ofd/pdf2ofd.js)
+pdf2ofd/                PDF → OFD library source, module 3 (ES modules, browser & Node; bundled to build/pdf2ofd/pdf2ofd.js)
 ├─ index.js             convert() orchestration
 ├─ core/                pdf.js locator, affine matrices / units, pdf.js image → RGBA
 ├─ ops/                 operator walker: state / geometry / clip / text / path / image / shading
@@ -477,7 +477,7 @@ build/
 ├─ build-pdf2ofd.js     → build/pdf2ofd/pdf2ofd.js / .min.js (CommonJS, Node)
 ├─ build-viewer.js      runs build-ofd + build-ofd2pdf, then zips the viewer → dist/<version>/
 ├─ build-zips.js        builds the three modules, then one zip each → dist/<version>/<module>.zip
-├─ build-*-npm.js       the three npm packagers → dist/<version>/<module>/
+├─ build-*-npm.js       the three npm packagers → dist/<version>/npm/<module>/
 ├─ ofd/                 engine artifacts
 ├─ ofd2pdf/             OFD → PDF artifacts
 └─ pdf2ofd/             PDF → OFD artifacts

@@ -38,20 +38,6 @@ export function avgRgba(rgba) {
   return { r: r / w / 255, g: g / w / 255, b: b / w / 255 };
 }
 
-// 渐变色标的平均色，用于拿不到渐变对象时的兜底。
-export function stopsAvgColor(stops) {
-  let r = 0,
-    g = 0,
-    b = 0;
-  for (const [, hex] of stops) {
-    const c = hexToRgb(hex);
-    r += c.r;
-    g += c.g;
-    b += c.b;
-  }
-  const n = stops.length || 1;
-  return { r: r / n, g: g / n, b: b / n };
-}
 export function hexToRgb(hex) {
   const h = String(hex || '#000000').replace('#', '');
   const n = parseInt(h.length === 3 ? h.replace(/(.)/g, '$1$1') : h, 16);

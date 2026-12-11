@@ -18,7 +18,7 @@ OFD is the Chinese national standard format for electronic official documents (s
 | **Full-text search** | Cross-page search with precise per-character highlighting |
 | **Layout fidelity** | Object-level Clips, CMYK/gray/palette colors, gradient strokes, text stroke and HScale/ReadDirection |
 | **OFD → PDF** | Pure front-end conversion, zero dependencies (`build/ofd2pdf/ofd2pdf.js`) |
-| **PDF → OFD** | Node CLI script / npm package (`build/pdf2ofd/pdf2ofd.js`, beta) |
+| **PDF → OFD** | Browser & Node converter, CLI / npm package (`build/pdf2ofd/pdf2ofd.js`, beta) |
 
 ## Online demos
 
@@ -31,6 +31,7 @@ GitHub Pages serves the current `master`:
 | Viewer open APIs | https://laojia803.github.io/ofd-core/test/example-viewerApi.html |
 | Basic rendering | https://laojia803.github.io/ofd-core/test/example-basic.html |
 | OFD → PDF | https://laojia803.github.io/ofd-core/test/example-ofd2pdf.html |
+| PDF → OFD | https://laojia803.github.io/ofd-core/test/example-pdf2ofd.html |
 | Seal placement | https://laojia803.github.io/ofd-core/test/example-seal.html |
 | Benchmark | https://laojia803.github.io/ofd-core/test/benchmark.html |
 | Parse speed | https://laojia803.github.io/ofd-core/test/parse-speed.html |
@@ -56,9 +57,9 @@ http://127.0.0.1:8090/web/viewer.html
 Equivalent commands:
 
 ```bash
-npx http-server -p 8090# Node
-npx serve -p 8090           # Node
-php -S 127.0.0.1:8090      # PHP
+npx http-server -p 8090       # Node
+npx serve -p 8090             # Node
+php -S 127.0.0.1:8090         # PHP
 ruby -run -e httpd . -p 8090  # Ruby
 ```
 
@@ -104,7 +105,7 @@ The repo is split into four modules:
 | --- | --- | --- |
 | `ofd/` | OFD parsing / rendering engine (module 1) | ES modules |
 | `ofd2pdf/` | OFD → PDF conversion (module 2) | ES modules |
-| `pdf2ofd/` | PDF → OFD conversion, Node only (module 3) | ES modules |
+| `pdf2ofd/` | PDF → OFD conversion, browser & Node (module 3) | ES modules |
 | `web/` | viewer UI (module 4) | plain script |
 
 The three libraries are bundled with esbuild into their own subfolders under `build/`, each with a minified variant:
@@ -112,16 +113,16 @@ The three libraries are bundled with esbuild into their own subfolders under `bu
 ```bash
 npm install                # installs esbuild / terser / pdfjs-dist
 npm run build              # pdf2ofd + viewer (viewer builds ofd / ofd2pdf first)
-npm run build:all          # all four module artifacts in order: ofd, ofd2pdf, pdf2ofd, viewer zip
+npm run build:all          # full release build: all 4 modules + release zips + 3 npm packages
 npm run build:ofd          # → build/ofd/ofd.js, ofd.min.js
 npm run build:ofd2pdf      # → build/ofd2pdf/ofd2pdf.js, ofd2pdf.min.js
 npm run build:pdf2ofd      # → build/pdf2ofd/pdf2ofd.js, pdf2ofd.min.js
 npm run build:viewer       # runs build:ofd + build:ofd2pdf, then zips into dist/<version>/
 npm run build:zips         # per-module artifact zips → dist/<version>/ofd.zip, ofd2pdf.zip, pdf2ofd.zip
-npm run build:ofd-npm      # → dist/<version>/ofd/ (package name ofd-core)
-npm run build:ofd2pdf-npm  # → dist/<version>/ofd2pdf/ (depends on ofd-core)
-npm run build:pdf2ofd-npm  # → dist/<version>/pdf2ofd/
-npm run build:npm          # build:all first, then all three npm packages above
+npm run build:ofd-npm      # → dist/<version>/npm/ofd/ (package name ofd-core)
+npm run build:ofd2pdf-npm  # → dist/<version>/npm/ofd2pdf/ (depends on ofd-core)
+npm run build:pdf2ofd-npm  # → dist/<version>/npm/pdf2ofd/
+npm run build:npm          # alias for build:all (kept for backwards compatibility)
 ```
 
 `build/common.js` reads `version` from `package.json` and writes it into each banner, `OFD.version`, the distribution zip name, and the `dist/<version>/` folder, so they always stay in sync.
@@ -131,7 +132,7 @@ npm run build:npm          # build:all first, then all three npm packages above
 ```
 ofd-core/
 ├── build/                    # build outputs + build scripts
-│   ├── ofd/                  # core engine: ofd.js (~231 KB) / ofd.min.js (~107 KB)
+│   ├── ofd/                  # core engine: ofd.js (~294 KB) / ofd.min.js (~133 KB)
 │   ├── ofd2pdf/              # OFD → PDF: ofd2pdf.js / ofd2pdf.min.js
 │   ├── pdf2ofd/              # PDF → OFD: pdf2ofd.js / pdf2ofd.min.js
 │   ├── build-ofd.js          # bundles the engine
@@ -154,9 +155,9 @@ ofd-core/
 │   ├── pdf/                  # PDF objects + content stream: render / writer / docstring
 │   ├── svg/                  # XML parsing, transforms, path conversion
 │   └── image/                # PNG / BMP / GIF / JPEG decoding + XObject emission (size guard)
-├── pdf2ofd/                  # module 3: PDF → OFD sources (ES modules, Node only)
-│   ├── index.js              # convert() orchestration
-│   ├── core/                 # pdf.js locator, matrices/units, pdf.js image → RGBA
+├── pdf2ofd/                  # module 3: PDF → OFD sources (ES modules, browser & Node)
+│   ├── index.js              # pdfToOfd() / convert() orchestration
+│   ├── core/                 # dual-environment adapter, pdf.js resolver, matrices/units, image pixel extraction
 │   ├── ops/                  # operator walker: state / geometry / clip / text / path / image / shading
 │   ├── res/                  # colour helpers + gradient/pattern prefetch
 │   ├── ofd/                  # package assembly: package / PNG encoder / XML / ZIP
@@ -167,7 +168,7 @@ ofd-core/
 ├── dist/                     # build output (<version>/: viewer zip, three module zips, three npm packages)
 ├── test/                     # demo pages and OFD samples
 ├── LICENSE                   # Apache-2.0
-└── 免责声明.md# disclaimer (Chinese)
+└── 免责声明.md                # disclaimer (Chinese)
 ```
 
 ### Minimal deployment
@@ -176,12 +177,13 @@ Trim by what you actually need:
 
 | Keep | Size | Why |
 | --- | --- | --- |
-| `build/ofd/ofd.min.js` | ~107 KB | **required**, the core engine (SM2 verification compiled in) |
-| `build/ofd2pdf/ofd2pdf.js` | ~53 KB | only for OFD → PDF |
+| `build/ofd/ofd.min.js` | ~133 KB | **required**, the core engine (SM2 verification compiled in) |
+| `build/ofd2pdf/ofd2pdf.min.js` | ~40 KB | only for OFD → PDF |
+| `build/pdf2ofd/pdf2ofd.min.js` | ~32 KB | only for PDF → OFD (requires `pdfjs-dist`) |
 | `web/` | ~186 KB | only for the full viewer |
 | `font/` (repo root) | created by `npm run build` | external-font drop-in for unmapped OFD font names; the served folder must expose a **directory listing** to take effect |
 
-**Safe to delete**: `ofd/`, `ofd2pdf/`, `pdf2ofd/` (sources, build-time only), `docs/`, `test/`, `build/ofd/ofd.js` (unminified), `build/pdf2ofd/` and `build/build*.js` (Node-side).
+**Safe to delete**: `ofd/`, `ofd2pdf/`, `pdf2ofd/` (sources, build-time only), `docs/`, `test/`, `build/ofd/ofd.js` (unminified), `build/build*.js` (build scripts).
 
 The absolute minimum for rendering is just `build/ofd/ofd.min.js`. External fonts are optional: `npm run build` creates a `font/` folder at the package root, which the engine auto-detects (from the `ofd.min.js` location; the `build/ofd/`, flat `build/`, and npm `lib/` layouts are all supported) as the external font directory — drop `字体原名.ttf|.otf|.woff2` there and no `OFD.setFontBase()` call is needed. That folder must be served with a **directory listing** (nginx `autoindex`, or `serve`/`http-server`), otherwise the index fetch fails and external fonts won't load; in that case rendering still falls back to OFD-embedded fonts and the built-in system-stack mapping. Call `OFD.setFontBase('your/path/')` only to point somewhere else.
 
@@ -189,14 +191,14 @@ The absolute minimum for rendering is just `build/ofd/ofd.min.js`. External font
 
 | File | Description | Size |
 | --- | --- | --- |
-| `build/ofd/ofd.js` | core engine, unminified | ~231 KB |
-| `build/ofd/ofd.min.js` | core engine, minified | ~107 KB |
-| `build/ofd2pdf/ofd2pdf.js` | OFD → PDF module | ~53 KB |
-| `build/ofd2pdf/ofd2pdf.min.js` | OFD → PDF, minified | ~26 KB |
-| `build/pdf2ofd/pdf2ofd.js` | PDF → OFD script (Node, beta) | ~50 KB |
-| `build/pdf2ofd/pdf2ofd.min.js` | PDF → OFD, minified | ~30 KB |
-| `web/viewer.js` | viewer application logic | ~93 KB |
-| `web/viewer.css` | viewer styles (icons reference `images/*.svg`; no base64) | ~43 KB |
+| `build/ofd/ofd.js` | core engine, unminified | ~294 KB |
+| `build/ofd/ofd.min.js` | core engine, minified | ~133 KB |
+| `build/ofd2pdf/ofd2pdf.js` | OFD → PDF module | ~79 KB |
+| `build/ofd2pdf/ofd2pdf.min.js` | OFD → PDF, minified | ~40 KB |
+| `build/pdf2ofd/pdf2ofd.js` | PDF → OFD module (browser & Node, beta) | ~62 KB |
+| `build/pdf2ofd/pdf2ofd.min.js` | PDF → OFD, minified | ~32 KB |
+| `web/viewer.js` | viewer application logic | ~106 KB |
+| `web/viewer.css` | viewer styles (icons reference `images/*.svg`; no base64) | ~45 KB |
 
 ## Usage
 
@@ -296,18 +298,17 @@ Read this before relying on this project's verification results.
 | Firefox | 113+ |
 | Safari | 16.4+ |
 
-ZIP decompression relies on the native `DecompressionStream` API.
-**Firefox 78–112 and Safari 14–16.3 lack it and cannot decompress OFD.**
+OFD parsing and preview use a built-in pure-JS synchronous Deflate decoder and **do not require `DecompressionStream`** — any modern ES2020+ browser (`TextDecoder`, `FontFace`) works.
 
-`ofd2pdf.js` prefers `CompressionStream` for PDF compression but falls back to `zlib` (Node), so it raises no additional browser requirement.
+In-browser `ofd2pdf.js` (PDF stream/image compression) and `pdf2ofd.js` (PNG/ZIP compression) rely on the native `CompressionStream` API (Chrome/Edge 80+, Firefox 113+, Safari 16.4+); Node uses built-in `zlib`.
 
-Node.js 18+ works for PDF → OFD conversion.
+Node.js requirements: `ofd-core` requires **Node 19+** (inlined `sm-crypto` reads global `crypto.getRandomValues`); `pdf2ofd` requires **Node 18+**.
 
 ## Security
 
 This project parses untrusted OFD files. The following mitigations are in place, but **the code has not undergone professional security auditing**:
 
-- ZIP decompression capped at 256 MB per entry, 64-entry cache (decompression-bomb defense)
+- ZIP decompression capped at 256 MB per entry, 128-entry cache (decompression-bomb defense)
 - Image decoding capped at 100 megapixels (`ofd2pdf.js`)
 - `javascript:` / `file:` / `data:` URL protocols rejected
 - XML character references are range-checked; malformed ones yield U+FFFD instead of throwing
@@ -326,7 +327,7 @@ Evaluate the risk yourself before processing OFD files from untrusted sources.
 | [OFD → PDF](docs/ofd2pdf.md) | Conversion capabilities, font strategy, image support, known losses |
 | [PDF → OFD](docs/pdf2ofd.md) | CLI / npm package, conversion principles, alignment with reference output |
 
-Runnable demos live in `test/`: `example-intro.html` (toolchain tour with live demos), `example-basic.html`, `example-seal.html`, `example-ofd2pdf.html`, `benchmark.html`.
+Runnable demos live in `test/`: `example-intro.html` (toolchain tour with live demos), `example-basic.html`, `example-viewerApi.html`, `example-seal.html`, `example-ofd2pdf.html`, `example-pdf2ofd.html`, `benchmark.html`, `parse-speed.html`.
 
 ### 中文
 
@@ -364,9 +365,9 @@ at with `OFD.setFontBase()`.
 No. See "Signature verification boundaries" above — certificates are trusted as-is
 with no chain building, so a self-signed certificate passes.
 
-**Q: It won't open in Firefox**
+**Q: Browser OFD ↔ PDF conversion reports unsupported compression**
 
-ZIP decompression needs `DecompressionStream`, which requires Firefox 113+.
+In-browser `ofd2pdf.js` and `pdf2ofd.js` rely on native `CompressionStream`, which requires Chrome/Edge 80+, Firefox 113+, or Safari 16.4+. Previewing OFD with `ofd.js` alone uses the built-in pure-JS Deflate decoder and has no such limitation.
 
 ## Contributing
 

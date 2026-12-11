@@ -1,8 +1,8 @@
-// Flate 压缩：Node 优先用同步 C++ zlib，浏览器用 CompressionStream。
-export async function deflate(bytes, zlib) {
+// Flate 压缩：Node 优先用同步 C++ zlib（level 1 优先速度，压缩比仍达 70%+），浏览器用 CompressionStream。
+export async function deflate(bytes, zlib, level) {
   if (zlib) {
     const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const out = zlib.deflateSync(view);
+    const out = zlib.deflateSync(view, { level: level != null ? level : 1 });
     return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
   }
   if (typeof CompressionStream !== 'undefined') {

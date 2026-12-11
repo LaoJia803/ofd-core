@@ -22,7 +22,7 @@ export function emitShading(st, ctx, args) {
   // 径向渐变 OFD 有 RadialShd，但两端色差在径向时视觉退化，
   // 统一按轴向表达更接近观感；确实拿不到色标才退回平均色实心填充。
   const grad = gradShades.get(args[0]);
-  if (process.env.P2OFD_DEBUG && st.gradDbg++ < 3)
+  if (typeof process !== 'undefined' && process.env && process.env.P2OFD_DEBUG && st.gradDbg++ < 3)
     console.error('[dbg] size', gradShades.size, 'id', args[0], 'hit', !!grad, 'hasPendingPath', !!pendingPath);
   if (grad) {
     // 色标位置需在 [0,1]；PDF 给的是任意偏移量，按首尾归一化
