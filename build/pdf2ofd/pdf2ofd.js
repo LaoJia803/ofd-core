@@ -224,6 +224,40 @@
     u8[off + 2] = v >>> 8 & 255;
     u8[off + 3] = v & 255;
   }
+  function u16be(u8, off) {
+    return u8[off] << 8 | u8[off + 1];
+  }
+  function u32be(u8, off) {
+    return (u8[off] << 24 | u8[off + 1] << 16 | u8[off + 2] << 8 | u8[off + 3]) >>> 0;
+  }
+  function readFontStyle(bytes) {
+    const res = { bold: false, italic: false, weight: 0 };
+    if (!bytes || bytes.length < 12) return res;
+    try {
+      const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const numTables = u16be(u8, 4);
+      for (let i = 0; i < numTables; i++) {
+        const o = 12 + i * 16;
+        if (o + 16 > u8.length) break;
+        const tag = String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]);
+        const off = u32be(u8, o + 8);
+        const len = u32be(u8, o + 12);
+        if (tag === "OS/2" && len >= 64 && off + 64 <= u8.length) {
+          const w = u16be(u8, off + 4);
+          const fsSel = u16be(u8, off + 62);
+          if (w >= 100 && w <= 1e3) res.weight = w;
+          if (w >= 600 || fsSel & 32) res.bold = true;
+          if (fsSel & 1) res.italic = true;
+        } else if (tag === "head" && len >= 46 && off + 46 <= u8.length) {
+          const macStyle = u16be(u8, off + 44);
+          if (macStyle & 1) res.bold = true;
+          if (macStyle & 2) res.italic = true;
+        }
+      }
+    } catch (e) {
+    }
+    return res;
+  }
   function parseCompiledFont(buffer) {
     if (!buffer || !buffer.byteLength) return null;
     const view = new DataView(buffer);
@@ -233,6 +267,10 @@
       view.getUint32(off);
       off += 4;
       const out = {};
+      const readBool = (idx) => (view.getUint8(idx >> 2) >> (idx * 2 & 7) & 3) === 2;
+      out.black = readBool(0);
+      out.bold = readBool(1) || out.black;
+      out.italic = readBool(6);
       const strs = ["fallbackName", "loadedName", "mimetype", "name"];
       const dec = new TextDecoder();
       for (const s of strs) {
@@ -295,14 +333,14 @@
   }
 
   // pdf2ofd/font/cmap.js
-  function u16be(b, o) {
+  function u16be2(b, o) {
     return b[o] << 8 | b[o + 1];
   }
   function i16be(b, o) {
     const v = b[o] << 8 | b[o + 1];
     return v & 32768 ? v - 65536 : v;
   }
-  function u32be(b, o) {
+  function u32be2(b, o) {
     return (b[o] << 24 | b[o + 1] << 16 | b[o + 2] << 8 | b[o + 3]) >>> 0;
   }
   function w16be2(b, o, v) {
@@ -323,39 +361,39 @@
     try {
       if (!buf || buf.length < 12) return map;
       const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-      const numTables = u16be(u8, 4);
+      const numTables = u16be2(u8, 4);
       let cm = null;
       for (let i = 0; i < numTables; i++) {
         const o = 12 + i * 16;
         if (readTag4(u8, o) !== "cmap") continue;
-        const off = u32be(u8, o + 8);
-        const len = u32be(u8, o + 12);
+        const off = u32be2(u8, o + 8);
+        const len = u32be2(u8, o + 12);
         cm = u8.subarray(off, off + len);
         break;
       }
       if (!cm || cm.length < 4) return map;
-      const n = u16be(cm, 2);
+      const n = u16be2(cm, 2);
       let fmt4 = -1;
       let fmt12 = -1;
       for (let i = 0; i < n; i++) {
         const r = 4 + i * 8;
-        const plat = u16be(cm, r);
-        const enc = u16be(cm, r + 2);
-        const off = u32be(cm, r + 4);
+        const plat = u16be2(cm, r);
+        const enc = u16be2(cm, r + 2);
+        const off = u32be2(cm, r + 4);
         if (off + 2 > cm.length) continue;
-        const fmt2 = u16be(cm, off);
+        const fmt2 = u16be2(cm, off);
         if (fmt2 === 4 && (fmt4 < 0 || plat === 3 && enc === 1)) fmt4 = off;
         else if (fmt2 === 12 && fmt12 < 0) fmt12 = off;
       }
       if (fmt4 >= 0) return readFmt4(cm, fmt4);
       if (fmt12 >= 0) {
-        const nGroups = u32be(cm, fmt12 + 12);
+        const nGroups = u32be2(cm, fmt12 + 12);
         for (let g = 0; g < nGroups; g++) {
           const o = fmt12 + 16 + g * 12;
           if (o + 12 > cm.length) break;
-          const start = u32be(cm, o);
-          const end = u32be(cm, o + 4);
-          const gid = u32be(cm, o + 8);
+          const start = u32be2(cm, o);
+          const end = u32be2(cm, o + 4);
+          const gid = u32be2(cm, o + 8);
           const hi = Math.min(end, start + 65535);
           for (let c = start; c <= hi; c++) map.set(c, gid + (c - start));
         }
@@ -368,30 +406,30 @@
   function ensureMacCmap(buf) {
     try {
       const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-      const sfntVer = u32be(u8, 0);
-      const numTables = u16be(u8, 4);
+      const sfntVer = u32be2(u8, 0);
+      const numTables = u16be2(u8, 4);
       const dirs = [];
       let cmapOff = -1;
       for (let i = 0; i < numTables; i++) {
         const o = 12 + i * 16;
         const tag = readTag4(u8, o);
-        const off = u32be(u8, o + 8);
-        const len = u32be(u8, o + 12);
+        const off = u32be2(u8, o + 8);
+        const len = u32be2(u8, o + 12);
         dirs.push({ tag, data: u8.subarray(off, off + len) });
         if (tag === "cmap") cmapOff = off;
       }
       if (cmapOff < 0) return u8;
       const cmap = dirs.find((d) => d.tag === "cmap").data;
-      const n = u16be(cmap, 2);
+      const n = u16be2(cmap, 2);
       let winAbs = -1, macAbs = -1;
       for (let i = 0; i < n; i++) {
         const r = 4 + i * 8;
-        const p = u16be(cmap, r), e = u16be(cmap, r + 2), off = u32be(cmap, r + 4);
+        const p = u16be2(cmap, r), e = u16be2(cmap, r + 2), off = u32be2(cmap, r + 4);
         if (p === 3 && e === 1) winAbs = off;
         if (p === 1 && e === 0) macAbs = off;
       }
       if (macAbs >= 0) return u8;
-      if (winAbs < 0 || u16be(cmap, winAbs) !== 4) return u8;
+      if (winAbs < 0 || u16be2(cmap, winAbs) !== 4) return u8;
       const map = readFmt4(cmap, winAbs);
       if (!map.size) return u8;
       const macSub = buildFmt4(map);
@@ -407,13 +445,13 @@
   }
   function readFmt4(buf, off) {
     const map = /* @__PURE__ */ new Map();
-    const segX2 = u16be(buf, off + 6), sc = segX2 / 2, base = off + 14;
+    const segX2 = u16be2(buf, off + 6), sc = segX2 / 2, base = off + 14;
     const end = [], start = [], delta = [], range = [];
-    for (let i = 0; i < sc; i++) end.push(u16be(buf, base + i * 2));
-    for (let i = 0; i < sc; i++) start.push(u16be(buf, base + segX2 + 2 + i * 2));
+    for (let i = 0; i < sc; i++) end.push(u16be2(buf, base + i * 2));
+    for (let i = 0; i < sc; i++) start.push(u16be2(buf, base + segX2 + 2 + i * 2));
     for (let i = 0; i < sc; i++) delta.push(i16be(buf, base + segX2 * 2 + 2 + i * 2));
     const rangeBase = base + segX2 * 3 + 2;
-    for (let i = 0; i < sc; i++) range.push(u16be(buf, rangeBase + i * 2));
+    for (let i = 0; i < sc; i++) range.push(u16be2(buf, rangeBase + i * 2));
     for (let s = 0; s < sc; s++) {
       if (start[s] === 65535) continue;
       for (let c = start[s]; c <= end[s]; c++) {
@@ -422,7 +460,7 @@
         else {
           const gi = rangeBase + s * 2 + range[s] + (c - start[s]) * 2;
           if (gi + 1 < buf.length) {
-            gid = u16be(buf, gi);
+            gid = u16be2(buf, gi);
             if (gid !== 0) gid = gid + delta[s] & 65535;
           } else gid = 0;
         }
@@ -540,11 +578,21 @@
     const raw = f.name || f.loadedName || f.fallbackName || "Font";
     return String(raw).replace(/^[A-Z]{6}\+/, "");
   }
-  function fontProps(n) {
+  function isBoldFontName(n) {
+    if (!n) return false;
+    return /(?:bold|black|heavy|semibold|demibold|extrabold|ultrabold|medium|medi|demi|粗|加粗|小标宋|fzxbs|cu(?:song|hei|kai))|(?:^|[-,_])b(?:old)?$/i.test(
+      String(n)
+    );
+  }
+  function isItalicFontName(n) {
+    if (!n) return false;
+    return /italic|oblique|slant|斜/i.test(String(n));
+  }
+  function fontProps(n, f) {
     let s = "";
-    if (/bold|black|heavy|semibold|demibold|medi$/i.test(n)) s += ' Bold="true"';
-    if (/italic|oblique|slant/i.test(n)) s += ' Italic="true"';
-    if (/mono|courier|cmtt|fixed/i.test(n)) s += ' FixedWidth="true"';
+    if (f && f.bold || isBoldFontName(n)) s += ' Bold="true"';
+    if (f && f.italic || isItalicFontName(n)) s += ' Italic="true"';
+    if (/mono|courier|cmtt|fixed/i.test(String(n || ""))) s += ' FixedWidth="true"';
     return s;
   }
 
@@ -742,13 +790,13 @@
       const base = fontNameOf(f) || loadedName || "Unknown";
       if (!f || !f.data || !f.data.length) {
         fontEntries.push(
-          `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base)}/>`
+          `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base, f)}/>`
         );
         continue;
       }
       const ext = f.mimetype === "font/opentype" || /\.(otf|otto)$/i.test(base) ? "otf" : "ttf";
       fontEntries.push(
-        `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base)}><ofd:FontFile>font_${fid}_${fid}.${ext}</ofd:FontFile></ofd:Font>`
+        `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base, f)}><ofd:FontFile>font_${fid}_${fid}.${ext}</ofd:FontFile></ofd:Font>`
       );
       const rawBytes = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
       fontFiles.push({ name: `Doc_0/Res/font_${fid}_${fid}.${ext}`, data: ensureMacCmap(rawBytes) });
@@ -992,7 +1040,9 @@
         dashArray: null,
         dashPhase: 0,
         // Tl 属于图形状态（q/Q 会保存与恢复），tm/tlm/font 不属于。
-        leading: 0
+        leading: 0,
+        // Tr（Text Rendering Mode）：0=填充、1=描边、2=填充+描边（中文 PDF 伪粗体）、3=不可见
+        textRenderingMode: 0
       },
       ts: {
         tm: [1, 0, 0, 1, 0, 0],
@@ -1182,8 +1232,26 @@
     if (!text) return "";
     const fid = ensureFont(ctx, fontName);
     const f = fonts.get(fontName);
-    const bold = f && f.bold ? ' Bold="true"' : "";
-    const italic = f && f.italic ? ' Italic="true"' : "";
+    const trBase = (gs.textRenderingMode || 0) & 3;
+    const hasFill = trBase === 0 || trBase === 2;
+    const hasStroke = trBase === 1 || trBase === 2;
+    const rawWeight = f && f.weight ? Math.min(900, Math.max(100, Math.round(f.weight / 100) * 100)) : 0;
+    const weightVal = rawWeight >= 500 ? rawWeight : f && f.bold ? 700 : 0;
+    const weightAttr = weightVal ? ` Weight="${weightVal}"` : "";
+    const italicAttr = f && f.italic ? ' Italic="true"' : "";
+    const fillAttr = hasFill ? "" : ' Fill="false"';
+    let strokeAttr = "";
+    let strokeColorXml = "";
+    if (hasStroke) {
+      const ctmS = ctmScaleOf(ctm);
+      const mdevS = ctmScaleOf(Mdev) || 1;
+      const pdfLw = gs.lineWidth != null && isFinite(gs.lineWidth) && gs.lineWidth > 0 ? gs.lineWidth : 0.25;
+      const lwObj = pdfLw * ctmS / mdevS;
+      const lwClamped = Math.max(0.01, Math.min(lwObj, sizeTs * 0.25));
+      strokeAttr = ` Stroke="true" LineWidth="${fmt(lwClamped)}"`;
+      strokeColorXml = `<ofd:StrokeColor Value="${rgbVal(gs.strokeColor || gs.fillColor)}"/>`;
+    }
+    const fillColorXml = hasFill ? `<ofd:FillColor Value="${rgbVal(gs.fillColor)}"/>` : "";
     const cmap = fontCmap && fontCmap.get(fontName);
     let cg = "";
     if (cmap && cmap.size && codeList.length === text.length) {
@@ -1223,7 +1291,7 @@
     }
     if (!visible(st, box, "page")) return "";
     const dx = adv.slice(0, -1).map((a) => fmt(a)).join(" ");
-    return `<ofd:TextObject ID="${nextId()}" CTM="${ctmAttr(L)}" Boundary="${boxAttr(box)}" Font="${fid}" Size="${fmt(sizeTs)}"${bold}${italic}><ofd:FillColor Value="${rgbVal(gs.fillColor)}"/>${clipXml()}${cg}<ofd:TextCode X="${fmt(ox)}" Y="${fmt(oy)}"${dx ? ` DeltaX="${dx}"` : ""}>${esc(text)}</ofd:TextCode></ofd:TextObject>`;
+    return `<ofd:TextObject ID="${nextId()}" CTM="${ctmAttr(L)}" Boundary="${boxAttr(box)}" Font="${fid}" Size="${fmt(sizeTs)}"${weightAttr}${italicAttr}${fillAttr}${strokeAttr}>${fillColorXml}${strokeColorXml}${clipXml()}${cg}<ofd:TextCode X="${fmt(ox)}" Y="${fmt(oy)}"${dx ? ` DeltaX="${dx}"` : ""}>${esc(text)}</ofd:TextCode></ofd:TextObject>`;
   }
 
   // pdf2ofd/ops/path.js
@@ -1516,6 +1584,9 @@
         case "setLeading":
           gs.leading = args[0];
           break;
+        case "setTextRenderingMode":
+          gs.textRenderingMode = args[0] || 0;
+          break;
         case "moveText":
           advanceLine(st, args[0], args[1]);
           break;
@@ -1608,6 +1679,10 @@
       if (m && m.action === "commonobj" && m.data && m.data[1] === "Font") {
         const [id, , payload] = m.data;
         const info = payload && payload.buffer ? parseCompiledFont(payload.buffer) : null;
+        const style = info && info.data && info.data.length ? readFontStyle(info.data) : null;
+        const baseName = fontNameOf(info);
+        const isBold = Boolean(info && info.bold || style && style.bold || isBoldFontName(baseName));
+        const isItalic = Boolean(info && info.italic || style && style.italic || isItalicFontName(baseName));
         fonts.set(id, {
           name: info && info.name,
           loadedName: info && info.loadedName,
@@ -1615,7 +1690,10 @@
           mimetype: info && info.mimetype,
           data: info && info.data,
           ascent: info && info.ascent,
-          descent: info && info.descent
+          descent: info && info.descent,
+          bold: isBold,
+          italic: isItalic,
+          weight: style && style.weight || (isBold ? 700 : 400)
         });
         if (info && info.data && info.data.length) {
           fontCmap.set(id, buildFontCmap(info.data));
@@ -1765,15 +1843,17 @@ if (typeof module !== "undefined" && module.exports) {
     } catch (e) {}
   }
   module.exports = globalThis.PDF2OFD;
-  if (require.main === module) {
-    const [, , inp, outp] = process.argv;
-    if (!inp) {
-      console.error("用法: node build/pdf2ofd/pdf2ofd.js input.pdf [output.ofd]");
-      process.exit(1);
-    }
-    module.exports.convert(inp, outp || inp.replace(/\.pdf$/i, ".ofd")).catch((e) => {
-      console.error(e);
-      process.exit(1);
-    });
+}
+
+// Node CLI 入口
+if (typeof require !== "undefined" && require.main === module) {
+  const [, , inp, outp] = process.argv;
+  if (!inp) {
+    console.error("用法: node build/pdf2ofd/pdf2ofd.js input.pdf [output.ofd]");
+    process.exit(1);
   }
+  module.exports.convert(inp, outp || inp.replace(/\.pdf$/i, ".ofd")).catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
 }

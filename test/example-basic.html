@@ -2,49 +2,53 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ofd.js 开放 API 示例</title>
 <style>
   * { box-sizing: border-box; }
   html, body { height: 100%; }
-  body { margin: 0; font: 14px/1.6 "Microsoft YaHei", sans-serif; background: #f5f7fa; color: #1f2937; display: flex; flex-direction: column; overflow: hidden; }
-  header { background: linear-gradient(135deg, #0b57d0, #0842a0); color: #fff; padding: 8px 16px; flex: none; }
-  header h1 { margin: 0; font-size: 15px; font-weight: 600; }
-  header p { margin: 2px 0 0; font-size: 11px; opacity: .85; }
-  .layout { display: flex; gap: 14px; padding: 14px; flex: 1; min-height: 0; }
+  body { margin: 0; font: 14px/1.6 "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; background: #f7f8fa; color: #1f2937; display: flex; flex-direction: column; overflow: hidden; }
+  header { background: #fff; border-bottom: 1px solid #e5e7eb; padding: 12px 18px; flex: none;
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; color: #1f2937; }
+  header p { margin: 2px 0 0; font-size: 12px; color: #6b7280; }
+  .nav-links { display: flex; gap: 12px; font-size: 12.5px; }
+  .nav-links a { color: #0b57d0; text-decoration: none; }
+  .nav-links a:hover { text-decoration: underline; }
+  .layout { display: flex; gap: 12px; padding: 14px; flex: 1; min-height: 0; }
 
   /* 左侧：渲染区 */
-  .viewer-box { flex: 1; min-width: 0; background: #fff; border-radius: 10px; overflow: auto;
-    box-shadow: 0 1px 3px rgba(0,0,0,.08); padding: 16px; }
+  .viewer-box { flex: 1; min-width: 0; background: #eef1f5; border: 1px solid #e5e7eb; border-radius: 8px; overflow: auto; padding: 18px; }
   #pageContainer { display: flex; flex-direction: column; align-items: center; gap: 16px; }
-  #pageContainer svg { max-width: 100%; height: auto; box-shadow: 0 1px 4px rgba(0,0,0,.15); background: #fff; display: block; }
+  #pageContainer svg { max-width: 100%; height: auto; box-shadow: 0 4px 18px rgba(15,23,42,.12); background: #fff; display: block; }
   .page-wrap { text-align: center; }
-  .page-wrap .page-no { font-size: 12px; color: #9ca3af; margin-bottom: 4px; }
+  .page-wrap .page-no { font-size: 12px; color: #6b7280; margin-bottom: 6px; }
 
   /* 印章预览卡片 */
-  .seal-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 14px 20px;
+  .seal-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px 20px;
     display: flex; flex-direction: column; align-items: center; gap: 8px; }
   .seal-img-box { width: 130px; height: 130px; display: flex; align-items: center; justify-content: center;
-    border: 1px dashed #d1d5db; border-radius: 8px; overflow: hidden; background: #fafbfc; }
+    border: 1px dashed #cbd5e1; border-radius: 8px; overflow: hidden; background: #fafbfc; }
   .seal-img-box img { max-width: 100%; max-height: 100%; }
   .seal-name { font-size: 13px; font-weight: 600; color: #1f2937; }
-  .seal-meta { font-size: 11px; color: #9ca3af; text-align: center; }
+  .seal-meta { font-size: 11.5px; color: #6b7280; text-align: center; }
 
   /* 右侧：控制 + 输出 */
-  aside { width: 380px; flex: none; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.06); padding: 10px 14px; flex: none; }
-  .card h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #0b57d0; }
+  aside { width: 380px; flex: none; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; flex: none; }
+  .card h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #111827; }
   .card .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
-  .card select, .card input[type=text], .card input[type=number] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; transition: border-color .15s, box-shadow .15s; }
+  .card select, .card input[type=text], .card input[type=number] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; background: #fff; transition: border-color .15s, box-shadow .15s; }
   .card select:focus, .card input[type=text]:focus, .card input[type=number]:focus { outline: 0; border-color: #0b57d0; box-shadow: 0 0 0 3px rgba(11,87,208,.12); }
   .card select { flex: 1; min-width: 0; }
   .width-label { font-size: 12px; color: #6b7280; flex: none; }
   .width-unit { font-size: 11px; color: #9ca3af; flex: none; }
   .card #widthInput { width: 90px; flex: none; }
-  .card button { padding: 6px 12px; border: 0; border-radius: 6px; background: #0b57d0; color: #fff; cursor: pointer; font-size: 13px; transition: background .15s; }
-  .card button:hover { background: #0842a0; }
-  .card button.sub { background: #e5e7eb; color: #333; }
-  .card button.sub:hover { background: #d1d5db; }
-  .card .hint { font-size: 11px; color: #9ca3af; margin-top: 6px; }
+  .card button { padding: 6px 12px; border: 0; border-radius: 6px; background: #0b57d0; color: #fff; font-weight: 600; cursor: pointer; font-size: 13px; transition: background .15s; }
+  .card button:hover { background: #0a4bb8; }
+  .card button.sub { background: #fff; color: #0b57d0; border: 1px solid #0b57d0; font-weight: 500; }
+  .card button.sub:hover { background: #f0f6ff; }
+  .card .hint { font-size: 11.5px; color: #6b7280; margin-top: 6px; }
 
   /* 输出区：弹性填满 */
   #outputCard { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -61,10 +65,10 @@
   .modal-overlay { position: fixed; inset: 0; background: rgba(17,24,39,.5); z-index: 9999;
     display: flex; align-items: center; justify-content: center; }
   .modal-overlay.hidden { display: none; }
-  .modal { width: 400px; max-height: 80vh; overflow: auto; background: #fff; border-radius: 12px;
-    box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+  .modal { width: 400px; max-height: 80vh; overflow: auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.18); }
   .modal-head { display: flex; align-items: center; justify-content: space-between;
-    padding: 12px 16px; border-bottom: 1px solid #f0f2f5; font-size: 14px; font-weight: 600; color: #1f2937; }
+    padding: 12px 16px; border-bottom: 1px solid #e5e7eb; font-size: 14px; font-weight: 600; color: #1f2937; }
   .modal-close { border: 0; background: none; font-size: 18px; line-height: 1; cursor: pointer; color: #9ca3af; }
   .modal-close:hover { color: #1f2937; }
   #stampModalBody { padding: 16px; }
@@ -78,8 +82,16 @@
 <body>
 
 <header>
-  <h1>ofd.js 开放 API 示例</h1>
-  <p>演示 load / renderPage / getPageCount / getPageDimensions / getDocumentInfo / getSignatures / verifySignature 等接口</p>
+  <div>
+    <h1>ofd.js 开放 API 示例</h1>
+    <p>演示 load / renderPage / getPageCount / getPageDimensions / getDocumentInfo / getSignatures / verifySignature 等接口</p>
+  </div>
+  <nav class="nav-links">
+    <a href="./example-intro.html">工具链介绍</a>
+    <a href="./example-ofd2pdf.html">OFD → PDF</a>
+    <a href="./example-pdf2ofd.html">PDF → OFD</a>
+    <a href="../web/viewer.html">预览器</a>
+  </nav>
 </header>
 
 <div class="layout">

@@ -11,6 +11,41 @@ function w32be(u8, off, v) {
   u8[off + 2] = (v >>> 8) & 0xff;
   u8[off + 3] = v & 0xff;
 }
+function u16be(u8, off) {
+  return (u8[off] << 8) | u8[off + 1];
+}
+function u32be(u8, off) {
+  return ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0;
+}
+
+// 从 TrueType/OpenType 二进制读取 OS/2 与 head 表的粗细/斜体标记，避免仅靠字体名猜测漏判粗体
+export function readFontStyle(bytes) {
+  const res = { bold: false, italic: false, weight: 0 };
+  if (!bytes || bytes.length < 12) return res;
+  try {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const numTables = u16be(u8, 4);
+    for (let i = 0; i < numTables; i++) {
+      const o = 12 + i * 16;
+      if (o + 16 > u8.length) break;
+      const tag = String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]);
+      const off = u32be(u8, o + 8);
+      const len = u32be(u8, o + 12);
+      if (tag === 'OS/2' && len >= 64 && off + 64 <= u8.length) {
+        const w = u16be(u8, off + 4);
+        const fsSel = u16be(u8, off + 62);
+        if (w >= 100 && w <= 1000) res.weight = w;
+        if (w >= 600 || (fsSel & 0x20)) res.bold = true;
+        if (fsSel & 0x01) res.italic = true;
+      } else if (tag === 'head' && len >= 46 && off + 46 <= u8.length) {
+        const macStyle = u16be(u8, off + 44);
+        if (macStyle & 0x01) res.bold = true;
+        if (macStyle & 0x02) res.italic = true;
+      }
+    }
+  } catch (e) { /* 忽略畸形字体表 */ }
+  return res;
+}
 
 export function parseCompiledFont(buffer) {
   if (!buffer || !buffer.byteLength) return null;
@@ -21,6 +56,12 @@ export function parseCompiledFont(buffer) {
     view.getUint32(off);
     off += 4;
     const out = {};
+    // 读取 pdf.js FONT_INFO 头部布尔位（2 bit/项：0=undefined, 1=false, 2=true）：
+    // index 0=black, 1=bold, 6=italic，包含 PDF FontDescriptor / Flags / StemV 判定结果
+    const readBool = (idx) => ((view.getUint8(idx >> 2) >> ((idx * 2) & 7)) & 0x03) === 0x02;
+    out.black = readBool(0);
+    out.bold = readBool(1) || out.black;
+    out.italic = readBool(6);
     const strs = ['fallbackName', 'loadedName', 'mimetype', 'name'];
     const dec = new TextDecoder();
     for (const s of strs) {

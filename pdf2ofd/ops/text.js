@@ -2,7 +2,7 @@
 import { matMul } from "../core/util.js";
 import { esc, fmt } from "../ofd/xml.js";
 import { rgbVal } from "../res/color.js";
-import { boxAttr, ctmAttr, px } from "./geom.js";
+import { boxAttr, ctmAttr, ctmScaleOf, px } from "./geom.js";
 import { clipXml, visible } from "./clip.js";
 
 // 文本行矩阵推进 ----
@@ -103,8 +103,32 @@ export function emitText(st, ctx, glyphArr) {
 
   const fid = ensureFont(ctx, fontName);
   const f = fonts.get(fontName);
-  const bold = f && f.bold ? ' Bold="true"' : '';
-  const italic = f && f.italic ? ' Italic="true"' : '';
+  // PDF Text Rendering Mode（ISO 32000-1 §9.3.6）：低 2 位决定绘法，0=填充、1=描边、2=填充+描边（伪粗体）、3=不可见
+  const trBase = (gs.textRenderingMode || 0) & 3;
+  const hasFill = trBase === 0 || trBase === 2;
+  const hasStroke = trBase === 1 || trBase === 2;
+  // GB/T 33190 TextObject 使用 Weight（如 500/600/700/900）表达字重；
+  // 注意：Tr=2（Fill+Stroke）本身靠描边实现伪粗体，不可再叠加 Weight="700"，否则浏览器会双重加粗变糊。
+  const rawWeight = f && f.weight ? Math.min(900, Math.max(100, Math.round(f.weight / 100) * 100)) : 0;
+  const weightVal = rawWeight >= 500 ? rawWeight : (f && f.bold ? 700 : 0);
+  const weightAttr = weightVal ? ` Weight="${weightVal}"` : '';
+  const italicAttr = f && f.italic ? ' Italic="true"' : '';
+  const fillAttr = hasFill ? '' : ' Fill="false"';
+  let strokeAttr = '';
+  let strokeColorXml = '';
+  if (hasStroke) {
+    // 重要：TextObject 的 LineWidth 位于对象空间，渲染器（WPS / ofd.js）会再乘以 TextObject 的 CTM（L = Mdev * scale）。
+    // 因此物理线宽（pdfLw * ctmS * scale）除以 L 的缩放因子（ctmScaleOf(Mdev) * scale），恰好抵消 scale，
+    // 忠实保留原 PDF 线宽，既不二次缩小也不强行拉粗。
+    const ctmS = ctmScaleOf(ctm);
+    const mdevS = ctmScaleOf(Mdev) || 1;
+    const pdfLw = gs.lineWidth != null && isFinite(gs.lineWidth) && gs.lineWidth > 0 ? gs.lineWidth : 0.25;
+    const lwObj = (pdfLw * ctmS) / mdevS;
+    const lwClamped = Math.max(0.01, Math.min(lwObj, sizeTs * 0.25));
+    strokeAttr = ` Stroke="true" LineWidth="${fmt(lwClamped)}"`;
+    strokeColorXml = `<ofd:StrokeColor Value="${rgbVal(gs.strokeColor || gs.fillColor)}"/>`;
+  }
+  const fillColorXml = hasFill ? `<ofd:FillColor Value="${rgbVal(gs.fillColor)}"/>` : '';
 
   // 逐字字形索引：直接从嵌入字体的 cmap 反查 glyph id，
   // 让查看器不必依赖码位→Unicode 的映射，子集字体的假码也就不会显示成乱码。
@@ -183,8 +207,8 @@ export function emitText(st, ctx, glyphArr) {
   const dx = adv.slice(0, -1).map((a) => fmt(a)).join(' ');
   return (
     `<ofd:TextObject ID="${nextId()}" CTM="${ctmAttr(L)}" Boundary="${boxAttr(box)}" ` +
-    `Font="${fid}" Size="${fmt(sizeTs)}"${bold}${italic}>` +
-    `<ofd:FillColor Value="${rgbVal(gs.fillColor)}"/>${clipXml()}${cg}` +
+    `Font="${fid}" Size="${fmt(sizeTs)}"${weightAttr}${italicAttr}${fillAttr}${strokeAttr}>` +
+    `${fillColorXml}${strokeColorXml}${clipXml()}${cg}` +
     `<ofd:TextCode X="${fmt(ox)}" Y="${fmt(oy)}"${dx ? ` DeltaX="${dx}"` : ''}>${esc(text)}</ofd:TextCode>` +
     `</ofd:TextObject>`
   );

@@ -975,6 +975,27 @@ const TOPDF = require('ofd2pdf');
       <div class="fact"><span class="k">运行时依赖</span><span class="v">pdfjs-dist ≥ 4</span></div>
     </div>
 
+    <div class="demo">
+      <div class="demo-head">
+        <span class="t">转换并下载</span>
+        <span class="n">转换在本机完成，不上传</span>
+      </div>
+      <div class="demo-body">
+        <div class="row">
+          <label class="field field-sample"><span>仓库样本</span>
+            <select id="p2oSample">
+              <option value="./ofdFile/compressed.tracemonkey-pldi-09.pdf">compressed.tracemonkey-pldi-09.pdf</option>
+            </select>
+          </label>
+          <label class="field field-path"><span>文件路径</span><input id="p2oPath" type="text" value="./ofdFile/compressed.tracemonkey-pldi-09.pdf" placeholder="./ofdFile/文档.pdf" autocomplete="off"></label>
+          <input id="p2oFile" type="file" accept=".pdf,application/pdf" hidden>
+          <button class="btn ghost" id="p2oPick" type="button">本地文件</button>
+          <button class="btn" id="p2oConvert" type="button">转换并下载</button>
+        </div>
+        <p class="result" id="p2oResult" role="status"></p>
+      </div>
+    </div>
+
     <p class="codes-label">使用代码</p>
     <div class="codes">
 
@@ -1136,6 +1157,7 @@ const bytes = zip.build();</code></pre>
 
 <script src="../build/ofd/ofd.min.js"></script>
 <script src="../build/ofd2pdf/ofd2pdf.js"></script>
+<script src="../build/pdf2ofd/pdf2ofd.min.js"></script>
 <script>
 (function () {
   "use strict";
@@ -1501,6 +1523,105 @@ const bytes = zip.build();</code></pre>
     } else {
       viewerGlassText.textContent = "目录列表不可用，请填写路径后打开";
     }
+  });
+
+  // ---------------- 04 PDF 转 OFD ----------------
+  var p2oSample = $("p2oSample");
+  var p2oPath = $("p2oPath");
+  var p2oFile = $("p2oFile");
+  var p2oPick = $("p2oPick");
+  var p2oConvert = $("p2oConvert");
+  var p2oResult = $("p2oResult");
+  var p2oLocalFile = null;
+  var p2oPdfjsPromise = null;
+
+  p2oSample.addEventListener("change", function () {
+    p2oLocalFile = null;
+    p2oPath.value = p2oSample.value;
+  });
+  p2oPath.addEventListener("input", function () {
+    p2oLocalFile = null;
+  });
+  p2oPick.addEventListener("click", function () { p2oFile.click(); });
+  p2oFile.addEventListener("change", function () {
+    if (p2oFile.files && p2oFile.files[0]) {
+      p2oLocalFile = p2oFile.files[0];
+      p2oPath.value = p2oLocalFile.name;
+    }
+    p2oFile.value = "";
+  });
+
+  function loadBrowserPdfjs() {
+    if (!p2oPdfjsPromise) {
+      var modUrl = new URL("../node_modules/pdfjs-dist/build/pdf.min.mjs", location.href).href;
+      var workerUrl = new URL("../node_modules/pdfjs-dist/build/pdf.worker.min.mjs", location.href).href;
+      p2oPdfjsPromise = import(modUrl).then(function (lib) {
+        lib.GlobalWorkerOptions.workerSrc = workerUrl;
+        return lib;
+      });
+    }
+    return p2oPdfjsPromise;
+  }
+
+  function downloadOfd(bytes, name) {
+    var url = URL.createObjectURL(new Blob([bytes], { type: "application/ofd" }));
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+  }
+
+  p2oConvert.addEventListener("click", function () {
+    if (typeof PDF2OFD === "undefined" || !PDF2OFD || typeof PDF2OFD.pdfToOfd !== "function") {
+      setResult(p2oResult, "转换产物未加载，缺少 build/pdf2ofd/pdf2ofd.min.js", true);
+      return;
+    }
+    var rawPath = (p2oPath.value || "").trim();
+    if (!p2oLocalFile && !rawPath) {
+      setResult(p2oResult, "请选择仓库样本、本地 PDF 或填写路径", true);
+      return;
+    }
+
+    p2oConvert.disabled = true;
+    var label = p2oLocalFile ? p2oLocalFile.name : rawPath.split("/").pop();
+    var cmapUrl = new URL("../node_modules/pdfjs-dist/cmaps/", location.href).href;
+    var stdFontsUrl = new URL("../node_modules/pdfjs-dist/standard_fonts/", location.href).href;
+    var t0 = performance.now();
+
+    setResult(p2oResult, "加载 pdf.js 引擎...");
+    var bytesPromise = p2oLocalFile
+      ? p2oLocalFile.arrayBuffer().then(function (ab) { return new Uint8Array(ab); })
+      : fetch(rawPath).then(function (r) {
+          if (!r.ok) throw new Error("读取 PDF 失败（HTTP " + r.status + "）");
+          return r.arrayBuffer();
+        }).then(function (ab) { return new Uint8Array(ab); });
+
+    Promise.all([loadBrowserPdfjs(), bytesPromise]).then(function (res) {
+      var pdfjsLib = res[0];
+      var pdfBytes = res[1];
+      setResult(p2oResult, "转换中...");
+      return PDF2OFD.pdfToOfd(pdfBytes, {
+        pdfjs: pdfjsLib,
+        cMapUrl: cmapUrl,
+        standardFontDataUrl: stdFontsUrl,
+        onProgress: function (done, total) {
+          setResult(p2oResult, "转换中 " + done + " / " + total + " 页");
+        },
+      });
+    }).then(function (ofdBytes) {
+      var cost = ((performance.now() - t0) / 1000).toFixed(2);
+      var name = (label || "document").replace(/\.pdf$/i, "") + ".ofd";
+      downloadOfd(ofdBytes, name);
+      setResult(p2oResult, "已生成 " + name + "，大小 " + Math.max(1, Math.round(ofdBytes.length / 1024)) +
+        " KB（耗时 " + cost + " s）。下载已开始。");
+    }).catch(function (err) {
+      setResult(p2oResult, err && err.message ? err.message : String(err), true);
+    }).finally(function () {
+      p2oConvert.disabled = false;
+    });
   });
 
   // ---------------- 导航高亮 ----------------

@@ -24,6 +24,8 @@ export function createState(pageWpt, pageHpt) {
       dashPhase: 0,
       // Tl 属于图形状态（q/Q 会保存与恢复），tm/tlm/font 不属于。
       leading: 0,
+      // Tr（Text Rendering Mode）：0=填充、1=描边、2=填充+描边（中文 PDF 伪粗体）、3=不可见
+      textRenderingMode: 0,
     },
     ts: {
       tm: [1, 0, 0, 1, 0, 0],

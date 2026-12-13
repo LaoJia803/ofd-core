@@ -107,6 +107,10 @@ export function walkOperators(tc, OPS, page, ctx) {
       case 'setLeading':
         gs.leading = args[0];
         break;
+      case 'setTextRenderingMode':
+        // Tr 决定文字填充/描边模式，其中 Tr=2（Fill+Stroke）是 Word/WPS 导出中文伪粗体的常见手法
+        gs.textRenderingMode = args[0] || 0;
+        break;
       case 'moveText':
         advanceLine(st, args[0], args[1]);
         break;

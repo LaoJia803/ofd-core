@@ -16,13 +16,13 @@ function collectFonts(fontResMap, fonts) {
     if (!f || !f.data || !f.data.length) {
       // 无字体字节：只声明，不给 FontFile，由阅读器按 FontName 回退系统字体
       fontEntries.push(
-        `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base)}/>`,
+        `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base, f)}/>`,
       );
       continue;
     }
     const ext = f.mimetype === 'font/opentype' || /\.(otf|otto)$/i.test(base) ? 'otf' : 'ttf';
     fontEntries.push(
-      `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base)}><ofd:FontFile>font_${fid}_${fid}.${ext}</ofd:FontFile></ofd:Font>`,
+      `<ofd:Font ID="${fid}" FontName="${esc(base)}"${fontProps(base, f)}><ofd:FontFile>font_${fid}_${fid}.${ext}</ofd:FontFile></ofd:Font>`,
     );
     const rawBytes = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
     fontFiles.push({ name: `Doc_0/Res/font_${fid}_${fid}.${ext}`, data: ensureMacCmap(rawBytes) });

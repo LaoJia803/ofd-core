@@ -281,6 +281,7 @@ function ensureFontDir() {
 function demoteHeadings(md) {
   let inFence = false;
   return md
+    .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => {
       if (/^\s*(```|~~~)/.test(line)) {
@@ -298,7 +299,8 @@ function extractSection(md, title) {
   let keep = false;
   let matched = false;
   let inFence = false;
-  for (const line of md.split("\n")) {
+  // 统一把 CRLF 转为 LF：JS 正则 `.` 不匹配 `\r`，否则 Windows 换行符会导致 /^## (.+)$/ 匹配失败
+  for (const line of md.replace(/\r\n?/g, "\n").split("\n")) {
     if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
     const h = !inFence && /^## (.+)$/.exec(line);
     if (h) {
@@ -320,8 +322,8 @@ function readmeFromDocs(name, meta) {
   const read = (suffix) => {
     const file = path.join(ROOT, "docs", name + suffix);
     if (!fs.existsSync(file)) throw new Error("缺少文档 " + file);
-    // 去掉 BOM，否则会出现在 npm 页首行
-    return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").trim();
+    // 去掉 BOM 并统一换行符，避免出现在 npm 页首行或导致标题正则匹配失败
+    return fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
   };
   const m = meta || {};
   const pkg = m.pkg || name;

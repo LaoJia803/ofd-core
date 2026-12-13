@@ -4,7 +4,8 @@ import { nodeEnv } from "./core/platform.js";
 import { resolvePdfjs, resolvePdfjsOptions } from "./core/pdfjs.js";
 import { PT_TO_MM } from "./core/util.js";
 import { buildFontCmap } from "./font/cmap.js";
-import { parseCompiledFont } from "./font/sfnt.js";
+import { fontNameOf, isBoldFontName, isItalicFontName } from "./font/naming.js";
+import { parseCompiledFont, readFontStyle } from "./font/sfnt.js";
 import { buildPackageBytes } from "./ofd/package.js";
 import { encodePng } from "./ofd/png.js";
 import { ZipWriter } from "./ofd/zip.js";
@@ -53,6 +54,10 @@ async function convertBytesCore(pdfData, options) {
     if (m && m.action === 'commonobj' && m.data && m.data[1] === 'Font') {
       const [id, , payload] = m.data;
       const info = payload && payload.buffer ? parseCompiledFont(payload.buffer) : null;
+      const style = info && info.data && info.data.length ? readFontStyle(info.data) : null;
+      const baseName = fontNameOf(info);
+      const isBold = Boolean((info && info.bold) || (style && style.bold) || isBoldFontName(baseName));
+      const isItalic = Boolean((info && info.italic) || (style && style.italic) || isItalicFontName(baseName));
       // 元信息无条件登记，字节只在真有时才存；非嵌入字体只声明名字供阅读器回退系统字体
       fonts.set(id, {
         name: info && info.name,
@@ -62,6 +67,9 @@ async function convertBytesCore(pdfData, options) {
         data: info && info.data,
         ascent: info && info.ascent,
         descent: info && info.descent,
+        bold: isBold,
+        italic: isItalic,
+        weight: (style && style.weight) || (isBold ? 700 : 400),
       });
       if (info && info.data && info.data.length) {
         fontCmap.set(id, buildFontCmap(info.data));

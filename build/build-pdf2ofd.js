@@ -49,17 +49,19 @@ if (typeof module !== "undefined" && module.exports) {
     } catch (e) {}
   }
   module.exports = globalThis.PDF2OFD;
-  if (require.main === module) {
-    const [, , inp, outp] = process.argv;
-    if (!inp) {
-      console.error("用法: node build/pdf2ofd/pdf2ofd.js input.pdf [output.ofd]");
-      process.exit(1);
-    }
-    module.exports.convert(inp, outp || inp.replace(/\\.pdf$/i, ".ofd")).catch((e) => {
-      console.error(e);
-      process.exit(1);
-    });
+}
+
+// Node CLI 入口
+if (typeof require !== "undefined" && require.main === module) {
+  const [, , inp, outp] = process.argv;
+  if (!inp) {
+    console.error("用法: node build/pdf2ofd/pdf2ofd.js input.pdf [output.ofd]");
+    process.exit(1);
   }
+  module.exports.convert(inp, outp || inp.replace(/\\.pdf$/i, ".ofd")).catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
 }
 `;
 

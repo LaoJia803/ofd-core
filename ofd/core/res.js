@@ -5,6 +5,7 @@ import { parseColor, parseColorComponents } from "../shared/color.js";
 import { dirOf, resolvePath } from "../shared/path.js";
 import {
   attr,
+  bool,
   child,
   children,
   num,
@@ -68,6 +69,8 @@ export function parseResFromRoot(root, resPath, zip, defaultCs) {
       res.fonts[attr(f, "ID")] = {
         fontName: attr(f, "FontName"),
         familyName: attr(f, "FamilyName"),
+        bold: bool(f, "Bold", false),
+        italic: bool(f, "Italic", false),
         fontFile: fontFileEl ? text(fontFileEl) : null,
         fontBaseDir: baseDir,
         _zip: zip,

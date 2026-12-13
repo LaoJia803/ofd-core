@@ -1397,12 +1397,18 @@
   }
 
   // ofd2pdf/pdf/font.js
+  var CJK_FONT_RE = /[\u4e00-\u9fff]|simsun|nsimsun|songti|stsong|simhei|heiti|stheiti|yahei|kaiti|stkaiti|fangsong|stfangsong|pingfang|sourcehan|notosanscjk|notoserifcjk|fzxbs|fzss|fzht|fzkt|fzfs|youyuan|lishu|dengxian/i;
+  function primaryFontName(fam) {
+    const key = String(fam || "");
+    return key.split(",")[0].replace(/["']/g, "").replace(/^ofdf_\d+_/, "").trim();
+  }
   var _familyKindCache = /* @__PURE__ */ new Map();
   function familyKind(fam) {
     const key = String(fam || "");
     let kind = _familyKindCache.get(key);
     if (kind !== void 0) return kind;
-    const s = key.toLowerCase();
+    const first = primaryFontName(key);
+    const s = (first || key).toLowerCase();
     if (/wingdings|webdings|dingbat|symbol|cmsy|cmex/.test(s)) kind = "symbol";
     else if (/courier|monospace|consolas|menlo|cmtt|mono\b/.test(s)) kind = "mono";
     else if (/楷|kai/.test(s)) kind = "kai";
@@ -1425,14 +1431,19 @@
     symbol: { regular: "STSong-Light" },
     mono: { regular: "STSong-Light" }
   };
+  var BOLD_NAME_RE = /(?:bold|black|heavy|semibold|demibold|extrabold|ultrabold|medium|medi|demi|粗|加粗|小标宋|fzxbs)/i;
+  var ITALIC_NAME_RE = /(?:italic|ital|oblique|slant|斜)/i;
   function resolveFont(attrs, cidOnly) {
     attrs = attrs || {};
-    const kind = familyKind(unescapeXml(attrs["font-family"] || ""));
+    const famRaw = unescapeXml(attrs["font-family"] || "");
+    const primary = primaryFontName(famRaw);
+    const kind = familyKind(famRaw);
     const weight = String(attrs["font-weight"] || "normal").toLowerCase();
     const style = String(attrs["font-style"] || "normal").toLowerCase();
-    const bold = weight === "bold" || weight === "bolder" || (parseInt(weight, 10) || 0) >= 600;
-    const italic = style === "italic" || style === "oblique";
-    if (!cidOnly && TYPE1[kind]) {
+    const bold = weight === "bold" || weight === "bolder" || (parseInt(weight, 10) || 0) >= 600 || BOLD_NAME_RE.test(primary || famRaw);
+    const italic = style === "italic" || style === "oblique" || ITALIC_NAME_RE.test(primary || famRaw);
+    const isCjk = CJK_FONT_RE.test(primary);
+    if (!cidOnly && !isCjk && TYPE1[kind]) {
       const names = TYPE1[kind];
       return {
         kind: "type1",
@@ -1467,14 +1478,6 @@
       return c < 256 ? HEX2[c] : ch.codePointAt(0).toString(16).padStart(2, "0");
     }
     return utf16beHex(ch);
-  }
-  function isType1Safe(text) {
-    const s = String(text);
-    for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      if (c < 32 || c > 126) return false;
-    }
-    return true;
   }
 
   // ofd2pdf/pdf/shading.js
@@ -1829,10 +1832,18 @@
   }
   function renderText(el, ctx, parts) {
     const fillAttr = el.attrs.fill;
-    if (fillAttr === "none") return;
-    const fillSrc = paintSource(fillAttr, ctx);
+    const strokeAttr = el.attrs.stroke;
+    const hasFill = fillAttr !== "none";
+    const strokeSrc = strokeAttr && strokeAttr !== "none" ? paintSource(strokeAttr, ctx) : null;
+    if (!hasFill && !strokeSrc) return;
+    const fillSrc = hasFill ? paintSource(fillAttr, ctx) : null;
     const fill = fillSrc ? fillSrc.color || gradientColorAt(fillSrc.gradient, 0.5) : { r: 0, g: 0, b: 0 };
+    const strokeCol = strokeSrc ? strokeSrc.color || gradientColorAt(strokeSrc.gradient, 0.5) : null;
     const fillAlpha = fillSrc ? fillSrc.color ? alphaOf(fillSrc.color) : gradientAlpha(fillSrc.gradient) : null;
+    const strokeAlpha = strokeSrc ? strokeSrc.color ? alphaOf(strokeSrc.color) : gradientAlpha(strokeSrc.gradient) : null;
+    const effAlpha = fillAlpha == null ? strokeAlpha : strokeAlpha == null ? fillAlpha : Math.min(fillAlpha, strokeAlpha);
+    const swAttr = strokeSrc ? parseFloat(el.attrs["stroke-width"]) : NaN;
+    const strokeWidth = strokeSrc ? isFinite(swAttr) && swAttr > 0 ? swAttr : 0.3 : 0;
     const m = parseTransform(el.attrs.transform || "");
     const fontSize = parseFloat(el.attrs["font-size"]) || 3;
     const textRuns = [];
@@ -1847,37 +1858,87 @@
       textRuns.push({ text: el.text, x: el.attrs.x, y: el.attrs.y, transform: null });
     }
     if (!textRuns.length) return;
-    let font = resolveFont(el.attrs);
-    if (font.kind === "type1") {
-      for (const r of textRuns) {
-        if (!isType1Safe(r.text)) {
-          font = resolveFont(el.attrs, true);
-          break;
-        }
+    const baseFont = resolveFont(el.attrs, false);
+    let hasAscii = false, hasNonAscii = false;
+    for (let ti = 0; ti < textRuns.length; ti++) {
+      const s = textRuns[ti].text;
+      for (let k = 0; k < s.length; k++) {
+        const c = s.charCodeAt(k);
+        if (c >= 32 && c <= 126) hasAscii = true;
+        else hasNonAscii = true;
       }
     }
-    const fname = ensureFont(font, ctx);
-    const gs = ensureGState(fillAlpha, blendOf(el), ctx);
-    if (gs) {
-      parts.push("q");
-      parts.push("/" + gs + " gs");
-    }
+    const canSplitFont = baseFont.kind === "type1" && hasAscii && hasNonAscii;
+    const t1Font = baseFont.kind === "type1" ? baseFont : null;
+    const cidFont = hasNonAscii || !t1Font ? baseFont.kind === "cid" ? baseFont : resolveFont(el.attrs, true) : null;
+    const initFont = canSplitFont ? cidFont : hasNonAscii || !t1Font ? cidFont : baseFont;
+    const fT1Name = (canSplitFont || !hasNonAscii) && t1Font ? ensureFont(t1Font, ctx) : null;
+    const fCidName = cidFont ? ensureFont(cidFont, ctx) : null;
+    const fmtSize = fmtNum(fontSize);
+    const gs = ensureGState(effAlpha, blendOf(el), ctx);
+    const needQ = Boolean(gs || strokeCol);
+    if (needQ) parts.push("q");
+    if (gs) parts.push("/" + gs + " gs");
     parts.push("BT");
-    parts.push("/" + fname + " " + fmtNum(fontSize) + " Tf");
-    parts.push(fmtNum(fill.r / 255) + " " + fmtNum(fill.g / 255) + " " + fmtNum(fill.b / 255) + " rg");
-    const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
-    let baseA = m0, baseB = m1, baseC = -m2, baseD = -m3;
-    if (font.italic && font.kind === "cid") {
-      const t = Math.tan(12 * Math.PI / 180);
-      baseC = baseA * t + baseC;
-      baseD = baseB * t + baseD;
+    let activeFont = initFont;
+    let activeFname = initFont.kind === "type1" ? fT1Name : fCidName;
+    parts.push("/" + activeFname + " " + fmtSize + " Tf");
+    if (hasFill) {
+      parts.push(fmtNum(fill.r / 255) + " " + fmtNum(fill.g / 255) + " " + fmtNum(fill.b / 255) + " rg");
     }
-    const basePrefix = fmtNum(baseA) + " " + fmtNum(baseB) + " " + fmtNum(baseC) + " " + fmtNum(baseD) + " ";
+    if (strokeCol) {
+      parts.push(fmtNum(strokeWidth) + " w");
+      parts.push(fmtNum(strokeCol.r / 255) + " " + fmtNum(strokeCol.g / 255) + " " + fmtNum(strokeCol.b / 255) + " RG");
+      parts.push((hasFill ? "2" : "1") + " Tr");
+    }
+    const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
+    const makePrefix = (f) => {
+      let a = m0, b = m1, c = -m2, d = -m3;
+      if (f && f.italic && f.kind === "cid") {
+        const t = Math.tan(12 * Math.PI / 180);
+        c = a * t + c;
+        d = b * t + d;
+      }
+      return {
+        prefix: fmtNum(a) + " " + fmtNum(b) + " " + fmtNum(c) + " " + fmtNum(d) + " ",
+        boldDx: f && f.syntheticBold ? a * fontSize * 0.025 : 0,
+        boldDy: f && f.syntheticBold ? b * fontSize * 0.025 : 0
+      };
+    };
+    const t1Info = t1Font ? makePrefix(t1Font) : null;
+    const cidInfo = cidFont ? makePrefix(cidFont) : null;
     const isSimpleMat = m1 === 0 && m2 === 0;
-    const isType1 = font.kind === "type1";
-    const synBold = font.syntheticBold;
-    const boldDx = synBold ? baseA * fontSize * 0.025 : 0;
-    const boldDy = synBold ? baseB * fontSize * 0.025 : 0;
+    const switchFont = (useT1) => {
+      const nextF = useT1 ? t1Font : cidFont;
+      const nextName = useT1 ? fT1Name : fCidName;
+      if (nextName !== activeFname) {
+        activeFont = nextF;
+        activeFname = nextName;
+        parts.push("/" + activeFname + " " + fmtSize + " Tf");
+      }
+    };
+    const emitFlowRun = (txt, x0, y0, rot) => {
+      const startUseT1 = canSplitFont ? txt.charCodeAt(0) >= 32 && txt.charCodeAt(0) <= 126 : activeFont.kind === "type1";
+      if (canSplitFont) switchFont(startUseT1);
+      parts.push(fmtMat(glyphMatrix(m, x0, y0, activeFont, rot)) + " Tm");
+      let hex = "";
+      for (const ch of txt) {
+        if (canSplitFont) {
+          const cc = ch.codePointAt(0);
+          const wantT1 = cc >= 32 && cc <= 126;
+          const curT1 = activeFont.kind === "type1";
+          if (wantT1 !== curT1) {
+            if (hex) {
+              parts.push("<" + hex + "> Tj");
+              hex = "";
+            }
+            switchFont(wantT1);
+          }
+        }
+        hex += encodeChar(activeFont, ch);
+      }
+      if (hex) parts.push("<" + hex + "> Tj");
+    };
     for (let ti = 0; ti < textRuns.length; ti++) {
       const ts = textRuns[ti];
       const txt = ts.text;
@@ -1885,61 +1946,67 @@
       const xs = numList(ts.x);
       const ys = numList(ts.y);
       const rot = parseRotate(ts.transform);
-      const isDirect = !hasTspan && ti === 0;
-      if (isDirect) {
-        const x0 = xs[0] || 0;
-        const y0 = ys[0] || 0;
-        const tm = glyphMatrix(m, x0, y0, font, rot);
-        parts.push(fmtMat(tm) + " Tm");
-        let hex = "";
-        for (const c of txt) hex += encodeChar(font, c);
-        parts.push("<" + hex + "> Tj");
-      } else {
-        let hasSurrogate = false;
-        for (let k = 0; k < txt.length; k++) {
-          const cc = txt.charCodeAt(k);
-          if (cc >= 55296 && cc <= 57343) {
-            hasSurrogate = true;
-            break;
-          }
+      const xLen = xs.length, yLen = ys.length;
+      const isFlow = !hasTspan && ti === 0 || !rot && xLen <= 1 && yLen <= 1 && txt.length > 1;
+      if (isFlow) {
+        emitFlowRun(txt, xs[0] || 0, ys[0] || 0, rot);
+        continue;
+      }
+      let hasSurrogate = false;
+      for (let k = 0; k < txt.length; k++) {
+        const cc = txt.charCodeAt(k);
+        if (cc >= 55296 && cc <= 57343) {
+          hasSurrogate = true;
+          break;
         }
-        const xLen = xs.length, yLen = ys.length;
-        const xLast = xLen ? xs[xLen - 1] : 0;
-        const yLast = yLen ? ys[yLen - 1] : 0;
-        if (!hasSurrogate && !rot) {
-          for (let i = 0; i < txt.length; i++) {
+      }
+      const xLast = xLen ? xs[xLen - 1] : 0;
+      const yLast = yLen ? ys[yLen - 1] : 0;
+      if (!hasSurrogate && !rot) {
+        for (let i = 0; i < txt.length; i++) {
+          const cc = txt.charCodeAt(i);
+          const useT1 = canSplitFont ? cc >= 32 && cc <= 126 : activeFont.kind === "type1";
+          if (canSplitFont) switchFont(useT1);
+          const f = activeFont;
+          const info = useT1 ? t1Info : cidInfo;
+          const hex = useT1 ? HEX2[cc & 255] : HEX2[cc >> 8] + HEX2[cc & 255];
+          if (i < xLen || i === 0) {
             const x = i < xLen ? xs[i] : xLast;
             const y = i < yLen ? ys[i] : yLast;
             const tx = isSimpleMat ? m0 * x + m4 : m0 * x + m2 * y + m4;
             const ty = isSimpleMat ? m3 * y + m5 : m1 * x + m3 * y + m5;
-            const cc = txt.charCodeAt(i);
-            const hex = isType1 ? HEX2[cc & 255] : HEX2[cc >> 8] + HEX2[cc & 255];
-            if (!synBold) {
-              parts.push(basePrefix + fmtNum(tx) + " " + fmtNum(ty) + " Tm\n<" + hex + "> Tj");
+            if (!f.syntheticBold) {
+              parts.push(info.prefix + fmtNum(tx) + " " + fmtNum(ty) + " Tm\n<" + hex + "> Tj");
             } else {
               parts.push(
-                basePrefix + fmtNum(tx) + " " + fmtNum(ty) + " Tm\n<" + hex + "> Tj\n" + basePrefix + fmtNum(tx + boldDx) + " " + fmtNum(ty + boldDy) + " Tm\n<" + hex + "> Tj"
+                info.prefix + fmtNum(tx) + " " + fmtNum(ty) + " Tm\n<" + hex + "> Tj\n" + info.prefix + fmtNum(tx + info.boldDx) + " " + fmtNum(ty + info.boldDy) + " Tm\n<" + hex + "> Tj"
               );
             }
+          } else {
+            parts.push("<" + hex + "> Tj");
           }
-        } else if (!hasSurrogate) {
-          for (let i = 0; i < txt.length; i++) {
-            const x = i < xLen ? xs[i] : xLast;
-            const y = i < yLen ? ys[i] : yLast;
-            pushGlyph(parts, font, txt[i], glyphMatrix(m, x, y, font, rot), fontSize);
-          }
-        } else {
-          const chars = Array.from(txt);
-          for (let i = 0; i < chars.length; i++) {
-            const x = i < xLen ? xs[i] : xLast;
-            const y = i < yLen ? ys[i] : yLast;
-            pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
-          }
+        }
+      } else if (!hasSurrogate) {
+        for (let i = 0; i < txt.length; i++) {
+          const cc = txt.charCodeAt(i);
+          if (canSplitFont) switchFont(cc >= 32 && cc <= 126);
+          const x = i < xLen ? xs[i] : xLast;
+          const y = i < yLen ? ys[i] : yLast;
+          pushGlyph(parts, activeFont, txt[i], glyphMatrix(m, x, y, activeFont, rot), fontSize);
+        }
+      } else {
+        const chars = Array.from(txt);
+        for (let i = 0; i < chars.length; i++) {
+          const cp = chars[i].codePointAt(0);
+          if (canSplitFont) switchFont(cp >= 32 && cp <= 126);
+          const x = i < xLen ? xs[i] : xLast;
+          const y = i < yLen ? ys[i] : yLast;
+          pushGlyph(parts, activeFont, chars[i], glyphMatrix(m, x, y, activeFont, rot), fontSize);
         }
       }
     }
     parts.push("ET");
-    if (gs) parts.push("Q");
+    if (needQ) parts.push("Q");
   }
   async function renderImage(el, ctx, parts) {
     const x = parseFloat(el.attrs.x) || 0;

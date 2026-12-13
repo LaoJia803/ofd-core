@@ -2,67 +2,73 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OFD 性能剖析测试页</title>
 <style>
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body { margin: 0; font: 14px/1.6 "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-    background: #f5f7fa; color: #1f2937; display: flex; flex-direction: column; overflow: hidden; }
-  header { background: linear-gradient(135deg, #0b57d0, #0842a0); color: #fff; padding: 8px 16px; flex: none; }
-  header h1 { margin: 0; font-size: 15px; font-weight: 600; }
-  header p { margin: 2px 0 0; font-size: 11px; opacity: .85; }
+    background: #f7f8fa; color: #1f2937; display: flex; flex-direction: column; overflow: hidden; }
+  header { background: #fff; border-bottom: 1px solid #e5e7eb; padding: 12px 18px; flex: none;
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; color: #1f2937; }
+  header p { margin: 2px 0 0; font-size: 12px; color: #6b7280; }
+  .nav-links { display: flex; gap: 12px; font-size: 12.5px; }
+  .nav-links a { color: #0b57d0; text-decoration: none; }
+  .nav-links a:hover { text-decoration: underline; }
 
-  .layout { display: flex; gap: 14px; padding: 14px; flex: 1; min-height: 0; }
+  .layout { display: flex; gap: 12px; padding: 14px; flex: 1; min-height: 0; }
 
   /* 主区：剖析结果 */
-  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
-  .card { background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.06); padding: 10px 14px; }
-  .card h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #0b57d0; display: flex; align-items: center; gap: 8px; }
-  .card h2 .tag { font-size: 11px; font-weight: 400; color: #9ca3af; }
-  .card h2 .status { margin-left: auto; font-size: 11px; font-weight: 400; color: #9ca3af; }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+  .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; }
+  .card h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #111827; display: flex; align-items: center; gap: 8px; }
+  .card h2 .tag { font-size: 12px; font-weight: 400; color: #6b7280; }
+  .card h2 .status { margin-left: auto; font-size: 12px; font-weight: 400; color: #6b7280; }
 
   /* 摘要网格 */
   .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
-  .summary .item { background: #f8fafc; border: 1px solid #eef1f5; border-radius: 8px; padding: 8px 10px; }
-  .summary .item .k { font-size: 11px; color: #9ca3af; }
-  .summary .item .v { font-size: 16px; font-weight: 600; color: #0b57d0; font-variant-numeric: tabular-nums; }
-  .summary .item .v small { font-size: 11px; font-weight: 400; color: #9ca3af; }
+  .summary .item { background: #fafbfc; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px 10px; }
+  .summary .item .k { font-size: 11.5px; color: #6b7280; }
+  .summary .item .v { font-size: 17px; font-weight: 600; color: #0b57d0; font-variant-numeric: tabular-nums; }
+  .summary .item .v small { font-size: 11px; font-weight: 400; color: #6b7280; }
 
   /* 表格 */
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: right; padding: 5px 8px; white-space: nowrap; }
-  th { color: #9ca3af; font-weight: 500; border-bottom: 1px solid #eef1f5; }
+  th, td { text-align: right; padding: 6px 8px; white-space: nowrap; }
+  th { color: #6b7280; font-weight: 500; border-bottom: 1px solid #e5e7eb; background: #fafbfc; }
   td:first-child, th:first-child { text-align: left; }
   td:last-child, th:last-child { text-align: left; }
-  td { font-variant-numeric: tabular-nums; }
-  tbody tr:hover { background: #f8fafc; }
+  td { font-variant-numeric: tabular-nums; border-bottom: 1px solid #f1f3f5; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: #fafcff; }
   .num-dim { color: #9ca3af; }
 
   /* 耗时对比条 */
-  .bar { width: 120px; height: 10px; background: #f1f3f6; border-radius: 5px; overflow: hidden; display: inline-block; vertical-align: middle; }
-  .bar i { display: block; height: 100%; background: linear-gradient(90deg, #4d8df0, #0b57d0); border-radius: 5px; }
-  .bar-hot i { background: linear-gradient(90deg, #f5a524, #ea580c); }
+  .bar { width: 120px; height: 8px; background: #f1f3f6; border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; }
+  .bar i { display: block; height: 100%; background: #0b57d0; border-radius: 3px; }
+  .bar-hot i { background: #f59e0b; }
   .bar-dim i { background: #d1d5db; }
 
   .empty { color: #9ca3af; font-size: 12px; padding: 8px 0; }
-  .err-box { color: #dc2626; font-size: 12px; }
+  .err-box { color: #b91c1c; font-size: 12px; }
 
   /* 侧栏 */
-  aside { width: 360px; flex: none; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  aside { width: 360px; flex: none; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
   aside .card .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
-  aside select, aside input[type=file] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; width: 100%; }
+  aside select, aside input[type=file] { padding: 7px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; width: 100%; background: #fff; }
   aside select:focus, aside input[type=file]:focus { outline: 0; border-color: #0b57d0; box-shadow: 0 0 0 3px rgba(11,87,208,.12); }
-  aside button { padding: 6px 14px; border: 0; border-radius: 6px; background: #0b57d0; color: #fff;
+  aside button { padding: 7px 14px; border: 0; border-radius: 6px; background: #0b57d0; color: #fff; font-weight: 600;
     cursor: pointer; font-size: 13px; transition: background .15s; }
-  aside button:hover { background: #0842a0; }
-  aside button:disabled { background: #9ca3af; cursor: default; }
-  aside .hint { font-size: 11px; color: #9ca3af; margin-top: 6px; }
+  aside button:hover { background: #0a4bb8; }
+  aside button:disabled { background: #9db7e8; cursor: not-allowed; }
+  aside .hint { font-size: 12px; color: #6b7280; margin-top: 6px; }
   aside .run-state { font-size: 12px; color: #0b57d0; margin-top: 6px; min-height: 18px; }
-  aside .run-state.error { color: #dc2626; }
+  aside .run-state.error { color: #b91c1c; }
 
   /* 日志 */
   #logCard { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-  #log { flex: 1; overflow: auto; font-family: Consolas, Monaco, monospace; font-size: 11px;
+  #log { flex: 1; overflow: auto; font-family: Consolas, Monaco, monospace; font-size: 11.5px;
     background: #0f172a; color: #94a3b8; border-radius: 6px; padding: 8px 10px; margin: 0; white-space: pre-wrap; word-break: break-all; }
   .log-info { color: #93c5fd; }
   .log-err { color: #f87171; }
@@ -73,8 +79,17 @@
 <body>
 
 <header>
-  <h1>OFD 性能剖析测试页</h1>
-  <p>分阶段计时：load / 模板解析 / 页面解析 / 签名解析 / 页面渲染（含缓存对比），明细同步输出到控制台</p>
+  <div>
+    <h1>OFD 性能剖析测试页</h1>
+    <p>分阶段计时：load / 模板解析 / 页面解析 / 签名解析 / 页面渲染（含缓存对比），明细同步输出到控制台</p>
+  </div>
+  <nav class="nav-links">
+    <a href="./example-intro.html">工具链介绍</a>
+    <a href="./parse-speed.html">解析速度实测</a>
+    <a href="./example-ofd2pdf.html">OFD → PDF</a>
+    <a href="./example-pdf2ofd.html">PDF → OFD</a>
+    <a href="../web/viewer.html">预览器</a>
+  </nav>
 </header>
 
 <div class="layout">

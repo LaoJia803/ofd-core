@@ -4306,6 +4306,8 @@
         res.fonts[attr(f, "ID")] = {
           fontName: attr(f, "FontName"),
           familyName: attr(f, "FamilyName"),
+          bold: bool(f, "Bold", false),
+          italic: bool(f, "Italic", false),
           fontFile: fontFileEl ? text(fontFileEl) : null,
           fontBaseDir: baseDir,
           _zip: zip
@@ -8152,11 +8154,8 @@
     const rot = charDirection && charDirection % 360 ? charDirection : vertical ? readDirection : 0;
     if (!vertical && !anySkip && !rot && readDirection !== 180) {
       let xs;
-      if (charLen === 1) {
+      if (charLen === 1 || !tc.deltaX) {
         xs = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
-      } else if (!tc.deltaX) {
-        const xStr = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
-        xs = (xStr + " ").repeat(charLen - 1) + xStr;
       } else {
         const xsArr = new Array(charLen);
         fillCoordsFromDelta(xsArr, charLen, ox0, tc.deltaX, hScale);
@@ -8249,8 +8248,10 @@
     if (!isFinite(hScale) || hScale === 0) hScale = 1;
     const bx = obj.boundary.x, by = obj.boundary.y;
     const fill = obj.fill ? colorToCss(obj.fillColor || { r: 0, g: 0, b: 0, a: 1 }) : "none";
-    const weight = fv.weight || (obj.weight >= 700 ? "bold" : "normal");
-    const fontStyle = fv.style || (obj.italic ? "italic" : "normal");
+    const objWeight = obj.weight >= 500 && obj.weight <= 900 ? String(obj.weight) : "";
+    const weight = fv.weight || (fv.embedded && font.bold ? "normal" : objWeight || (!fv.embedded && font.bold ? "bold" : "normal"));
+    const wantItalic = obj.italic || !fv.embedded && font.italic;
+    const fontStyle = fv.style || (wantItalic && !(fv.embedded && font.italic) ? "italic" : "normal");
     const dp = obj.drawParam ? res.drawParams[obj.drawParam] : null;
     const cmap = getFontCmap(fv.key || font.fontName);
     const fontSize = obj.size != null && isFinite(obj.size) && obj.size > 0 ? obj.size : 3;

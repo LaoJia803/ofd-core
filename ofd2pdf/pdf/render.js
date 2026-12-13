@@ -6,7 +6,7 @@ import { parseSvgXml } from "../svg/parse.js";
 import { ellipseToCubics, pathToPdf } from "../svg/path.js";
 import { parseClipRef, parseRotate, parseTransform } from "../svg/transform.js";
 import { fmtNum, numList } from "../core/util.js";
-import { encodeChar, ensureFont, isType1Safe, resolveFont } from "./font.js";
+import { encodeChar, ensureFont, resolveFont } from "./font.js";
 import { HEX2 } from "./docstring.js";
 import { buildShadingDict, gradientAlpha, gradientColorAt, parseGradient } from "./shading.js";
 
@@ -293,11 +293,19 @@ function pushGlyph(parts, font, ch, tm, size) {
 }
 function renderText(el, ctx, parts) {
   const fillAttr = el.attrs.fill;
-  if (fillAttr === 'none') return;
+  const strokeAttr = el.attrs.stroke;
+  const hasFill = fillAttr !== 'none';
+  const strokeSrc = strokeAttr && strokeAttr !== 'none' ? paintSource(strokeAttr, ctx) : null;
+  if (!hasFill && !strokeSrc) return;
   // 文字拿不到渐变（sh 不能填字），退化为渐变中值纯色
-  const fillSrc = paintSource(fillAttr, ctx);
+  const fillSrc = hasFill ? paintSource(fillAttr, ctx) : null;
   const fill = fillSrc ? (fillSrc.color || gradientColorAt(fillSrc.gradient, 0.5)) : { r: 0, g: 0, b: 0 };
+  const strokeCol = strokeSrc ? (strokeSrc.color || gradientColorAt(strokeSrc.gradient, 0.5)) : null;
   const fillAlpha = fillSrc ? (fillSrc.color ? alphaOf(fillSrc.color) : gradientAlpha(fillSrc.gradient)) : null;
+  const strokeAlpha = strokeSrc ? (strokeSrc.color ? alphaOf(strokeSrc.color) : gradientAlpha(strokeSrc.gradient)) : null;
+  const effAlpha = fillAlpha == null ? strokeAlpha : (strokeAlpha == null ? fillAlpha : Math.min(fillAlpha, strokeAlpha));
+  const swAttr = strokeSrc ? parseFloat(el.attrs['stroke-width']) : NaN;
+  const strokeWidth = strokeSrc ? (isFinite(swAttr) && swAttr > 0 ? swAttr : 0.3) : 0;
   // 文本元素的变换矩阵：无 CTM 时是恒等或 scale(hScale 1)；
   // 有 CTM 时为 translate(bx by) matrix(...) 的合并矩阵（此时 tspan 坐标为局部坐标）
   const m = parseTransform(el.attrs.transform || '');
@@ -315,33 +323,95 @@ function renderText(el, ctx, parts) {
     textRuns.push({ text: el.text, x: el.attrs.x, y: el.attrs.y, transform: null });
   }
   if (!textRuns.length) return;
-  // 字体：纯 ASCII 用标准 14 字体，含中文/符号的片段回退到 CID 中文字体
-  let font = resolveFont(el.attrs);
-  if (font.kind === 'type1') {
-    for (const r of textRuns) {
-      if (!isType1Safe(r.text)) { font = resolveFont(el.attrs, true); break; }
+  // 字体：中英/符号混排时按字符动态拆分 —— ASCII 可见字符走标准 14 西文字体（避免 CID 字体
+  // 渲染英文/数字过宽导致与紧排坐标重叠），中文与非 ASCII 符号走 CID 中文字体。
+  const baseFont = resolveFont(el.attrs, false);
+  let hasAscii = false, hasNonAscii = false;
+  for (let ti = 0; ti < textRuns.length; ti++) {
+    const s = textRuns[ti].text;
+    for (let k = 0; k < s.length; k++) {
+      const c = s.charCodeAt(k);
+      if (c >= 0x20 && c <= 0x7e) hasAscii = true;
+      else hasNonAscii = true;
     }
   }
-  const fname = ensureFont(font, ctx);
-  const gs = ensureGState(fillAlpha, blendOf(el), ctx);
-  if (gs) { parts.push('q'); parts.push('/' + gs + ' gs'); }
+  const canSplitFont = baseFont.kind === 'type1' && hasAscii && hasNonAscii;
+  const t1Font = baseFont.kind === 'type1' ? baseFont : null;
+  const cidFont = hasNonAscii || !t1Font ? (baseFont.kind === 'cid' ? baseFont : resolveFont(el.attrs, true)) : null;
+  const initFont = canSplitFont ? cidFont : (hasNonAscii || !t1Font ? cidFont : baseFont);
+  const fT1Name = (canSplitFont || !hasNonAscii) && t1Font ? ensureFont(t1Font, ctx) : null;
+  const fCidName = cidFont ? ensureFont(cidFont, ctx) : null;
+  const fmtSize = fmtNum(fontSize);
+
+  const gs = ensureGState(effAlpha, blendOf(el), ctx);
+  // 若有描边（Tr=1 空心字 / Tr=2 填充+描边伪粗体）或 ExtGState，用 q/Q 隔离状态避免污染后续图元
+  const needQ = Boolean(gs || strokeCol);
+  if (needQ) parts.push('q');
+  if (gs) parts.push('/' + gs + ' gs');
   parts.push('BT');
-  parts.push('/' + fname + ' ' + fmtNum(fontSize) + ' Tf');
-  parts.push(fmtNum(fill.r / 255) + ' ' + fmtNum(fill.g / 255) + ' ' + fmtNum(fill.b / 255) + ' rg');
-  const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
-  // 非旋转场景下，文字矩阵前 4 个线性分量在整个 <text> 内恒定，预格式化复用省去逐字 4 次 fmtNum 与数组分配
-  let baseA = m0, baseB = m1, baseC = -m2, baseD = -m3;
-  if (font.italic && font.kind === 'cid') {
-    const t = Math.tan(12 * Math.PI / 180);
-    baseC = baseA * t + baseC;
-    baseD = baseB * t + baseD;
+  let activeFont = initFont;
+  let activeFname = initFont.kind === 'type1' ? fT1Name : fCidName;
+  parts.push('/' + activeFname + ' ' + fmtSize + ' Tf');
+  if (hasFill) {
+    parts.push(fmtNum(fill.r / 255) + ' ' + fmtNum(fill.g / 255) + ' ' + fmtNum(fill.b / 255) + ' rg');
   }
-  const basePrefix = fmtNum(baseA) + ' ' + fmtNum(baseB) + ' ' + fmtNum(baseC) + ' ' + fmtNum(baseD) + ' ';
+  if (strokeCol) {
+    parts.push(fmtNum(strokeWidth) + ' w');
+    parts.push(fmtNum(strokeCol.r / 255) + ' ' + fmtNum(strokeCol.g / 255) + ' ' + fmtNum(strokeCol.b / 255) + ' RG');
+    parts.push((hasFill ? '2' : '1') + ' Tr');
+  }
+  const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
+  // 预计算西文/CID 两套线性矩阵前缀，避免逐字数组分配与重复 fmtNum
+  const makePrefix = (f) => {
+    let a = m0, b = m1, c = -m2, d = -m3;
+    if (f && f.italic && f.kind === 'cid') {
+      const t = Math.tan(12 * Math.PI / 180);
+      c = a * t + c;
+      d = b * t + d;
+    }
+    return {
+      prefix: fmtNum(a) + ' ' + fmtNum(b) + ' ' + fmtNum(c) + ' ' + fmtNum(d) + ' ',
+      boldDx: f && f.syntheticBold ? a * fontSize * 0.025 : 0,
+      boldDy: f && f.syntheticBold ? b * fontSize * 0.025 : 0,
+    };
+  };
+  const t1Info = t1Font ? makePrefix(t1Font) : null;
+  const cidInfo = cidFont ? makePrefix(cidFont) : null;
   const isSimpleMat = m1 === 0 && m2 === 0;
-  const isType1 = font.kind === 'type1';
-  const synBold = font.syntheticBold;
-  const boldDx = synBold ? baseA * fontSize * 0.025 : 0;
-  const boldDy = synBold ? baseB * fontSize * 0.025 : 0;
+
+  // 按需切换当前 PDF 字体（仅当字符类型在 Type1 / CID 间变化时发 Tf）
+  const switchFont = (useT1) => {
+    const nextF = useT1 ? t1Font : cidFont;
+    const nextName = useT1 ? fT1Name : fCidName;
+    if (nextName !== activeFname) {
+      activeFont = nextF;
+      activeFname = nextName;
+      parts.push('/' + activeFname + ' ' + fmtSize + ' Tf');
+    }
+  };
+
+  // 无逐字坐标时按自然字宽连续输出（按 Type1/CID 分段，不重复发同一 Tm 导致叠字）
+  const emitFlowRun = (txt, x0, y0, rot) => {
+    const startUseT1 = canSplitFont
+      ? (txt.charCodeAt(0) >= 0x20 && txt.charCodeAt(0) <= 0x7e)
+      : (activeFont.kind === 'type1');
+    if (canSplitFont) switchFont(startUseT1);
+    parts.push(fmtMat(glyphMatrix(m, x0, y0, activeFont, rot)) + ' Tm');
+    let hex = '';
+    for (const ch of txt) {
+      if (canSplitFont) {
+        const cc = ch.codePointAt(0);
+        const wantT1 = cc >= 0x20 && cc <= 0x7e;
+        const curT1 = activeFont.kind === 'type1';
+        if (wantT1 !== curT1) {
+          if (hex) { parts.push('<' + hex + '> Tj'); hex = ''; }
+          switchFont(wantT1);
+        }
+      }
+      hex += encodeChar(activeFont, ch);
+    }
+    if (hex) parts.push('<' + hex + '> Tj');
+  };
 
   for (let ti = 0; ti < textRuns.length; ti++) {
     const ts = textRuns[ti];
@@ -350,62 +420,70 @@ function renderText(el, ctx, parts) {
     const xs = numList(ts.x);
     const ys = numList(ts.y);
     const rot = parseRotate(ts.transform);
-    // 直接文本（非 tspan）无逐字符坐标时，一次 Tj 输出全部字符
-    const isDirect = !hasTspan && ti === 0;
-    if (isDirect) {
-      const x0 = xs[0] || 0;
-      const y0 = ys[0] || 0;
-      const tm = glyphMatrix(m, x0, y0, font, rot);
-      parts.push(fmtMat(tm) + ' Tm');
-      let hex = '';
-      for (const c of txt) hex += encodeChar(font, c);
-      parts.push('<' + hex + '> Tj');
-    } else {
-      // 检查是否含代理对（极少见）：无代理对时按 UTF-16 索引直接遍历，省去 Array.from 分配
-      let hasSurrogate = false;
-      for (let k = 0; k < txt.length; k++) {
-        const cc = txt.charCodeAt(k);
-        if (cc >= 0xd800 && cc <= 0xdfff) { hasSurrogate = true; break; }
-      }
-      const xLen = xs.length, yLen = ys.length;
-      const xLast = xLen ? xs[xLen - 1] : 0;
-      const yLast = yLen ? ys[yLen - 1] : 0;
-      if (!hasSurrogate && !rot) {
-        // 常规非旋转 BMP 快路径：零数组分配、零单字符切片、复用线性矩阵前缀
-        for (let i = 0; i < txt.length; i++) {
+    const xLen = xs.length, yLen = ys.length;
+    // 无逐字 x 坐标（直接文本或无 DeltaX 的 tspan）时按自然字宽顺序推进，避免多字叠印在同一点
+    const isFlow = (!hasTspan && ti === 0) || (!rot && xLen <= 1 && yLen <= 1 && txt.length > 1);
+    if (isFlow) {
+      emitFlowRun(txt, xs[0] || 0, ys[0] || 0, rot);
+      continue;
+    }
+
+    // 检查是否含代理对（极少见）：无代理对时按 UTF-16 索引直接遍历，省去 Array.from 分配
+    let hasSurrogate = false;
+    for (let k = 0; k < txt.length; k++) {
+      const cc = txt.charCodeAt(k);
+      if (cc >= 0xd800 && cc <= 0xdfff) { hasSurrogate = true; break; }
+    }
+    const xLast = xLen ? xs[xLen - 1] : 0;
+    const yLast = yLen ? ys[yLen - 1] : 0;
+    if (!hasSurrogate && !rot) {
+      // 常规非旋转 BMP 快路径：零数组分配、零单字符切片、支持按字符切换 Type1/CID
+      for (let i = 0; i < txt.length; i++) {
+        const cc = txt.charCodeAt(i);
+        const useT1 = canSplitFont ? (cc >= 0x20 && cc <= 0x7e) : (activeFont.kind === 'type1');
+        if (canSplitFont) switchFont(useT1);
+        const f = activeFont;
+        const info = useT1 ? t1Info : cidInfo;
+        const hex = useT1 ? HEX2[cc & 255] : (HEX2[cc >> 8] + HEX2[cc & 255]);
+        if (i < xLen || i === 0) {
           const x = i < xLen ? xs[i] : xLast;
           const y = i < yLen ? ys[i] : yLast;
           const tx = isSimpleMat ? (m0 * x + m4) : (m0 * x + m2 * y + m4);
           const ty = isSimpleMat ? (m3 * y + m5) : (m1 * x + m3 * y + m5);
-          const cc = txt.charCodeAt(i);
-          const hex = isType1 ? HEX2[cc & 255] : (HEX2[cc >> 8] + HEX2[cc & 255]);
-          if (!synBold) {
-            parts.push(basePrefix + fmtNum(tx) + ' ' + fmtNum(ty) + ' Tm\n<' + hex + '> Tj');
+          if (!f.syntheticBold) {
+            parts.push(info.prefix + fmtNum(tx) + ' ' + fmtNum(ty) + ' Tm\n<' + hex + '> Tj');
           } else {
             parts.push(
-              basePrefix + fmtNum(tx) + ' ' + fmtNum(ty) + ' Tm\n<' + hex + '> Tj\n' +
-              basePrefix + fmtNum(tx + boldDx) + ' ' + fmtNum(ty + boldDy) + ' Tm\n<' + hex + '> Tj'
+              info.prefix + fmtNum(tx) + ' ' + fmtNum(ty) + ' Tm\n<' + hex + '> Tj\n' +
+              info.prefix + fmtNum(tx + info.boldDx) + ' ' + fmtNum(ty + info.boldDy) + ' Tm\n<' + hex + '> Tj'
             );
           }
+        } else {
+          // 超出 xs 长度的剩余字符不重发 Tm，直接接续自然字宽输出，避免叠印在 xLast
+          parts.push('<' + hex + '> Tj');
         }
-      } else if (!hasSurrogate) {
-        for (let i = 0; i < txt.length; i++) {
-          const x = i < xLen ? xs[i] : xLast;
-          const y = i < yLen ? ys[i] : yLast;
-          pushGlyph(parts, font, txt[i], glyphMatrix(m, x, y, font, rot), fontSize);
-        }
-      } else {
-        const chars = Array.from(txt);
-        for (let i = 0; i < chars.length; i++) {
-          const x = i < xLen ? xs[i] : xLast;
-          const y = i < yLen ? ys[i] : yLast;
-          pushGlyph(parts, font, chars[i], glyphMatrix(m, x, y, font, rot), fontSize);
-        }
+      }
+    } else if (!hasSurrogate) {
+      for (let i = 0; i < txt.length; i++) {
+        const cc = txt.charCodeAt(i);
+        if (canSplitFont) switchFont(cc >= 0x20 && cc <= 0x7e);
+        const x = i < xLen ? xs[i] : xLast;
+        const y = i < yLen ? ys[i] : yLast;
+        pushGlyph(parts, activeFont, txt[i], glyphMatrix(m, x, y, activeFont, rot), fontSize);
+      }
+    } else {
+      const chars = Array.from(txt);
+      for (let i = 0; i < chars.length; i++) {
+        const cp = chars[i].codePointAt(0);
+        if (canSplitFont) switchFont(cp >= 0x20 && cp <= 0x7e);
+        const x = i < xLen ? xs[i] : xLast;
+        const y = i < yLen ? ys[i] : yLast;
+        pushGlyph(parts, activeFont, chars[i], glyphMatrix(m, x, y, activeFont, rot), fontSize);
       }
     }
   }
   parts.push('ET');
-  if (gs) parts.push('Q');
+  if (needQ) parts.push('Q');
 }
 
 /* ------------------------- 图像与分组 ------------------------- */

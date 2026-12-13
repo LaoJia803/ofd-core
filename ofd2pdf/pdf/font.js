@@ -7,13 +7,23 @@ import { HEX2, utf16beHex } from "./docstring.js";
 import { unescapeXml } from "../core/util.js";
 
 /* ------------------------- 字体映射 ------------------------- */
-// 字体族归类：决定走哪套字形（按原始 font-family 缓存，避免同字体反复跑正则）
+// 判定主字体名是否为中文字体：中文字体（宋体/黑体/楷体/仿宋/雅黑等）里的数字与英文应保留同族 CID 字体，
+// 避免发票/公文里的数字被擅自换成 Times-Roman 与旁边汉字风格割裂；
+// 纯西文字体（Times New Roman / Arial / Courier New / NimbusRomNo9L 等）才走 Type1 标准西文字体。
+const CJK_FONT_RE = /[\u4e00-\u9fff]|simsun|nsimsun|songti|stsong|simhei|heiti|stheiti|yahei|kaiti|stkaiti|fangsong|stfangsong|pingfang|sourcehan|notosanscjk|notoserifcjk|fzxbs|fzss|fzht|fzkt|fzfs|youyuan|lishu|dengxian/i;
+
+function primaryFontName(fam) {
+  const key = String(fam || '');
+  return key.split(',')[0].replace(/["']/g, '').replace(/^ofdf_\d+_/, '').trim();
+}
+
 const _familyKindCache = new Map();
 function familyKind(fam) {
   const key = String(fam || '');
   let kind = _familyKindCache.get(key);
   if (kind !== undefined) return kind;
-  const s = key.toLowerCase();
+  const first = primaryFontName(key);
+  const s = (first || key).toLowerCase();
   if (/wingdings|webdings|dingbat|symbol|cmsy|cmex/.test(s)) kind = 'symbol';
   else if (/courier|monospace|consolas|menlo|cmtt|mono\b/.test(s)) kind = 'mono';
   else if (/楷|kai/.test(s)) kind = 'kai';
@@ -40,14 +50,27 @@ const CJK = {
   mono: { regular: 'STSong-Light' }
 };
 // 解析文本样式。cidOnly=true 时强制用 CID 字体（文本含非 ASCII 时的回退）
+// 除了 font-weight / font-style，也检查 font-family 名称中的粗斜体特征：
+// ofd.js 渲染内嵌真粗/斜体字库时为了不让浏览器双重加粗，SVG 会输出 font-weight="normal"，
+// 但 ofd2pdf 使用标准字体而非内嵌字库，必须从字体名还原粗斜体。
+const BOLD_NAME_RE = /(?:bold|black|heavy|semibold|demibold|extrabold|ultrabold|medium|medi|demi|粗|加粗|小标宋|fzxbs)/i;
+const ITALIC_NAME_RE = /(?:italic|ital|oblique|slant|斜)/i;
+
 export function resolveFont(attrs, cidOnly) {
   attrs = attrs || {};
-  const kind = familyKind(unescapeXml(attrs['font-family'] || ''));
+  const famRaw = unescapeXml(attrs['font-family'] || '');
+  const primary = primaryFontName(famRaw);
+  const kind = familyKind(famRaw);
   const weight = String(attrs['font-weight'] || 'normal').toLowerCase();
   const style = String(attrs['font-style'] || 'normal').toLowerCase();
-  const bold = weight === 'bold' || weight === 'bolder' || (parseInt(weight, 10) || 0) >= 600;
-  const italic = style === 'italic' || style === 'oblique';
-  if (!cidOnly && TYPE1[kind]) {
+  const bold =
+    weight === 'bold' ||
+    weight === 'bolder' ||
+    (parseInt(weight, 10) || 0) >= 600 ||
+    BOLD_NAME_RE.test(primary || famRaw);
+  const italic = style === 'italic' || style === 'oblique' || ITALIC_NAME_RE.test(primary || famRaw);
+  const isCjk = CJK_FONT_RE.test(primary);
+  if (!cidOnly && !isCjk && TYPE1[kind]) {
     const names = TYPE1[kind];
     return {
       kind: 'type1',

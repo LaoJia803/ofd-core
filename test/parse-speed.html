@@ -14,6 +14,10 @@
   }
   .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 48px; }
   header { margin-bottom: 20px; }
+  .head-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .nav-links { display: flex; gap: 12px; font-size: 12.5px; }
+  .nav-links a { color: #0b57d0; text-decoration: none; }
+  .nav-links a:hover { text-decoration: underline; }
   h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; letter-spacing: .2px; }
   .sub { color: #6b7280; font-size: 13px; }
   .tags { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -97,7 +101,16 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>OFD 解析速度实测</h1>
+    <div class="head-row">
+      <h1>OFD 解析速度实测</h1>
+      <nav class="nav-links">
+        <a href="./example-intro.html">工具链介绍</a>
+        <a href="./benchmark.html">性能剖析</a>
+        <a href="./example-ofd2pdf.html">OFD → PDF</a>
+        <a href="./example-pdf2ofd.html">PDF → OFD</a>
+        <a href="../web/viewer.html">预览器</a>
+      </nav>
+    </div>
     <div class="sub">本引擎冷路径耗时：ZIP 解压、XML 解析、页面对象模型、SVG 生成。点击「开始解析」在本机浏览器逐样本实测，边测边出结果；也可点「上传文件解析」实测自己的 .ofd 文件。</div>
     <div class="tags">
       <span class="tag" id="tagEnv">浏览器</span>

@@ -401,11 +401,9 @@ function buildTextCodeParts(
   // 常规水平 LTR 快路径：直接流式消费 DeltaX/DeltaY，不分配中间数组
   if (!vertical && !anySkip && !rot && readDirection !== 180) {
     let xs;
-    if (charLen === 1) {
+    if (charLen === 1 || !tc.deltaX) {
+      // 无 DeltaX 时只给起始 x，让浏览器与 ofd2pdf 按字形自然宽度推进，避免多字叠印在同一点
       xs = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
-    } else if (!tc.deltaX) {
-      const xStr = (hScale !== 1 ? ox0 / hScale : ox0).toFixed(4);
-      xs = (xStr + " ").repeat(charLen - 1) + xStr;
     } else {
       const xsArr = new Array(charLen);
       fillCoordsFromDelta(xsArr, charLen, ox0, tc.deltaX, hScale);
@@ -511,8 +509,16 @@ function buildTextObject(obj, res) {
   const fill = obj.fill
     ? colorToCss(obj.fillColor || { r: 0, g: 0, b: 0, a: 1 })
     : "none";
-  const weight = fv.weight || (obj.weight >= 700 ? "bold" : "normal");
-  const fontStyle = fv.style || (obj.italic ? "italic" : "normal");
+  // 粗斜体判定：已内嵌真粗/斜体字体文件（fv.embedded && font.bold/italic）自身已带字形粗细，
+  // 不再叠合成粗斜体以免双重加粗发糊；未嵌入字体或常规内嵌字体按精确字重（500~900）或 font.bold 生效。
+  const objWeight = obj.weight >= 500 && obj.weight <= 900 ? String(obj.weight) : "";
+  const weight =
+    fv.weight ||
+    (fv.embedded && font.bold
+      ? "normal"
+      : objWeight || (!fv.embedded && font.bold ? "bold" : "normal"));
+  const wantItalic = obj.italic || (!fv.embedded && font.italic);
+  const fontStyle = fv.style || (wantItalic && !(fv.embedded && font.italic) ? "italic" : "normal");
   const dp = obj.drawParam ? res.drawParams[obj.drawParam] : null;
   const cmap = getFontCmap(fv.key || font.fontName);
 
