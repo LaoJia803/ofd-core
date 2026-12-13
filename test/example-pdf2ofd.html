@@ -252,23 +252,52 @@
     OFD.setFontBase("../font/");
   }
 
-  // 按需懒加载浏览器版 pdf.js，避免阻塞页面首屏
+  // 按需懒加载浏览器版 pdf.js：本地优先，GitHub Pages 等无 node_modules 环境自动回退 CDN，
+  // 跨域 Worker 通过 fetch + Blob URL 转为同源加载，避免浏览器拦截。
+  const PDFJS_VER = "5.7.284";
+  const PDFJS_BASES = [
+    new URL("../node_modules/pdfjs-dist/", import.meta.url).href,
+    `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VER}/`,
+    `https://unpkg.com/pdfjs-dist@${PDFJS_VER}/`,
+  ];
   let pdfjsPromise = null;
-  function loadPdfjs() {
+  async function loadPdfjs() {
     if (!pdfjsPromise) {
-      pdfjsPromise = import("../node_modules/pdfjs-dist/build/pdf.min.mjs").then((lib) => {
-        lib.GlobalWorkerOptions.workerSrc = new URL(
-          "../node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
-          import.meta.url,
-        ).href;
-        return lib;
+      pdfjsPromise = (async () => {
+        let lastErr = null;
+        for (const base of PDFJS_BASES) {
+          try {
+            const lib = await import(base + "build/pdf.min.mjs");
+            const workerUrl = base + "build/pdf.worker.min.mjs";
+            const sameOrigin = new URL(workerUrl).origin === location.origin;
+            if (sameOrigin) {
+              lib.GlobalWorkerOptions.workerSrc = workerUrl;
+            } else {
+              const resp = await fetch(workerUrl);
+              if (!resp.ok) throw new Error(`加载 pdf.worker 失败（HTTP ${resp.status}）`);
+              const code = await resp.text();
+              lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
+                new Blob([code], { type: "application/javascript" }),
+              );
+            }
+            return {
+              lib,
+              cMapUrl: base + "cmaps/",
+              standardFontDataUrl: base + "standard_fonts/",
+            };
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        throw lastErr || new Error("无法加载 pdf.js 引擎（本地与 CDN 均不可达）");
+      })().catch((err) => {
+        pdfjsPromise = null; // 失败时清空缓存允许重试
+        throw err;
       });
     }
     return pdfjsPromise;
   }
 
-  const CMAP_URL = new URL("../node_modules/pdfjs-dist/cmaps/", import.meta.url).href;
-  const STD_FONTS_URL = new URL("../node_modules/pdfjs-dist/standard_fonts/", import.meta.url).href;
   const SAMPLE_PDF = "./ofdFile/compressed.tracemonkey-pldi-09.pdf";
 
   let currentOfdBytes = null;
@@ -330,14 +359,14 @@
 
     try {
       setStatus("加载 pdf.js 引擎…");
-      const pdfjsLib = await loadPdfjs();
+      const { lib: pdfjsLib, cMapUrl, standardFontDataUrl } = await loadPdfjs();
 
       setStatus("正在转换 PDF → OFD…");
       const t0 = performance.now();
       const ofdBytes = await PDF2OFD.pdfToOfd(pdfBytes, {
         pdfjs: pdfjsLib,
-        cMapUrl: CMAP_URL,
-        standardFontDataUrl: STD_FONTS_URL,
+        cMapUrl,
+        standardFontDataUrl,
         onProgress(done, total) {
           const pct = total > 0 ? Math.round((done / total) * 100) : 0;
           $("progressBar").style.width = pct + "%";

@@ -1551,13 +1551,45 @@ const bytes = zip.build();</code></pre>
     p2oFile.value = "";
   });
 
+  // 本地优先，GitHub Pages 等无 node_modules 环境自动回退 CDN；跨域 Worker 转同源 Blob URL
+  var PDFJS_BASES = [
+    new URL("../node_modules/pdfjs-dist/", location.href).href,
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/",
+    "https://unpkg.com/pdfjs-dist@5.7.284/",
+  ];
+
   function loadBrowserPdfjs() {
     if (!p2oPdfjsPromise) {
-      var modUrl = new URL("../node_modules/pdfjs-dist/build/pdf.min.mjs", location.href).href;
-      var workerUrl = new URL("../node_modules/pdfjs-dist/build/pdf.worker.min.mjs", location.href).href;
-      p2oPdfjsPromise = import(modUrl).then(function (lib) {
-        lib.GlobalWorkerOptions.workerSrc = workerUrl;
-        return lib;
+      p2oPdfjsPromise = (async function () {
+        var lastErr = null;
+        for (var i = 0; i < PDFJS_BASES.length; i++) {
+          var base = PDFJS_BASES[i];
+          try {
+            var lib = await import(base + "build/pdf.min.mjs");
+            var workerUrl = base + "build/pdf.worker.min.mjs";
+            if (new URL(workerUrl).origin === location.origin) {
+              lib.GlobalWorkerOptions.workerSrc = workerUrl;
+            } else {
+              var resp = await fetch(workerUrl);
+              if (!resp.ok) throw new Error("加载 pdf.worker 失败（HTTP " + resp.status + "）");
+              var code = await resp.text();
+              lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
+                new Blob([code], { type: "application/javascript" })
+              );
+            }
+            return {
+              lib: lib,
+              cMapUrl: base + "cmaps/",
+              standardFontDataUrl: base + "standard_fonts/",
+            };
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        throw lastErr || new Error("无法加载 pdf.js 引擎（本地与 CDN 均不可达）");
+      })().catch(function (err) {
+        p2oPdfjsPromise = null;
+        throw err;
       });
     }
     return p2oPdfjsPromise;
@@ -1587,8 +1619,6 @@ const bytes = zip.build();</code></pre>
 
     p2oConvert.disabled = true;
     var label = p2oLocalFile ? p2oLocalFile.name : rawPath.split("/").pop();
-    var cmapUrl = new URL("../node_modules/pdfjs-dist/cmaps/", location.href).href;
-    var stdFontsUrl = new URL("../node_modules/pdfjs-dist/standard_fonts/", location.href).href;
     var t0 = performance.now();
 
     setResult(p2oResult, "加载 pdf.js 引擎...");
@@ -1600,13 +1630,13 @@ const bytes = zip.build();</code></pre>
         }).then(function (ab) { return new Uint8Array(ab); });
 
     Promise.all([loadBrowserPdfjs(), bytesPromise]).then(function (res) {
-      var pdfjsLib = res[0];
+      var pdfjsBundle = res[0];
       var pdfBytes = res[1];
       setResult(p2oResult, "转换中...");
       return PDF2OFD.pdfToOfd(pdfBytes, {
-        pdfjs: pdfjsLib,
-        cMapUrl: cmapUrl,
-        standardFontDataUrl: stdFontsUrl,
+        pdfjs: pdfjsBundle.lib,
+        cMapUrl: pdfjsBundle.cMapUrl,
+        standardFontDataUrl: pdfjsBundle.standardFontDataUrl,
         onProgress: function (done, total) {
           setResult(p2oResult, "转换中 " + done + " / " + total + " 页");
         },
