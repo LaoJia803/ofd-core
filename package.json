@@ -9,6 +9,7 @@
     "build:ofd": "node build/build-ofd.js",
     "build:ofd2pdf": "node build/build-ofd2pdf.js",
     "build:pdf2ofd": "node build/build-pdf2ofd.js",
+    "build:editor": "node build/build-editor.js",
     "build:viewer": "node build/build-viewer.js",
     "build:zips": "node build/build-zips.js",
     "build:ofd-npm": "node build/build-ofd-npm.js",

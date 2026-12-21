@@ -57,15 +57,30 @@ export async function parseAnnotations(annotationsPath, zip, ctx) {
 
     for (const annot of children(annotRoot, "Annot")) {
       if (!bool(annot, "Visible", true)) continue;
-      const type = attr(annot, "Type");
+      const annotId = attr(annot, "ID") || "";
+      const type = attr(annot, "Type") || "";
       const subtype = attr(annot, "Subtype") || type;
+      const creator = attr(annot, "Creator") || "";
+      const lastModDate = attr(annot, "LastModDate") || "";
+      const remarkEl = child(annot, "Remark");
+      const remark = remarkEl ? text(remarkEl) : "";
       const appearance = child(annot, "Appearance");
       const app = appearance ? parseAppearance(appearance, ctx) : null;
+      const baseMeta = {
+        id: annotId,
+        type,
+        subtype,
+        creator,
+        lastModDate,
+        remark,
+        annotPath,
+      };
 
       if (type === "Stamp") {
         if (subtype === "SignatureInFile") continue;
         if (app && app.objects.length) {
           stamps.push({
+            ...baseMeta,
             pageRef: pageId,
             boundary: app.boundary,
             annotType: subtype,
@@ -75,6 +90,7 @@ export async function parseAnnotations(annotationsPath, zip, ctx) {
           });
         } else if (appearance) {
           stamps.push({
+            ...baseMeta,
             pageRef: pageId,
             boundary: app.boundary,
             clip: null,
@@ -99,6 +115,7 @@ export async function parseAnnotations(annotationsPath, zip, ctx) {
           if (k.toLowerCase() === "url" && params[k]) url = params[k];
         if (app && (app.objects.length || url)) {
           stamps.push({
+            ...baseMeta,
             pageRef: pageId,
             boundary: app.boundary,
             annotType: "Link",
@@ -114,6 +131,7 @@ export async function parseAnnotations(annotationsPath, zip, ctx) {
       // Path / Highlight / Watermark 以及其他带外观的注解统一按页块渲染
       if (app && app.objects.length) {
         stamps.push({
+          ...baseMeta,
           pageRef: pageId,
           boundary: app.boundary,
           annotType: subtype,

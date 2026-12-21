@@ -617,19 +617,43 @@ function buildObjectSvgSync(obj, res, depth) {
   return null;
 }
 
-export function renderObjectSync(obj, res, depth = 0) {
+// OFD BlendMode（支持驼峰如 ColorDodge / HardLight）映射为标准 CSS mix-blend-mode
+function ofdBlendToCss(raw) {
+  if (!raw) return "normal";
+  const css = String(raw)
+    .replace(/([a-z])([A-Z])/g, "$1-$2")
+    .toLowerCase();
+  return BLEND_MODES.has(css) ? css : "normal";
+}
+
+export function renderObjectSync(obj, res, depth = 0, editable = false) {
   const built = buildObjectSvgSync(obj, res, depth);
   if (!built || !built.inner) return "";
-  if (!obj.clips || !obj.clips.length) {
-    return `<g transform="${built.transform}">${built.inner}</g>`;
+  // 编辑模式下在顶层图元挂接 OFD ID/类型/边界，供编辑器做无损回写定位；默认只读模式零开销
+  let editAttrs = "";
+  if (editable && depth === 0 && obj.id != null) {
+    const b = obj.boundary || { x: 0, y: 0, w: 0, h: 0 };
+    editAttrs = ` data-ofd-id="${escapeXml(String(obj.id))}" data-ofd-type="${obj.type}" data-ofd-box="${b.x} ${b.y} ${b.w} ${b.h}"`;
   }
-  return applyClips(
+  // 图元级 BlendMode（如高亮注解 PathObject BlendMode="Darken"）与 Alpha（0~255）
+  let extraAttrs = editAttrs;
+  const blend = ofdBlendToCss(obj.blendMode);
+  if (blend !== "normal") extraAttrs += ` style="mix-blend-mode:${blend}"`;
+  if (obj.alpha != null && isFinite(obj.alpha) && obj.alpha < 255) {
+    const op = Math.max(0, Math.min(1, obj.alpha / 255));
+    extraAttrs += ` opacity="${op.toFixed(4)}"`;
+  }
+  if (!obj.clips || !obj.clips.length) {
+    return `<g transform="${built.transform}"${extraAttrs}>${built.inner}</g>`;
+  }
+  const clipped = applyClips(
     built.inner,
     built.transform,
     obj.clips,
     obj.boundary || { x: 0, y: 0, w: 0, h: 0 },
     res,
   );
+  return extraAttrs ? `<g${extraAttrs}>${clipped}</g>` : clipped;
 }
 
 // 收集图元及其引用的 CompositeGraphicUnit 内的图像/字体，供整页预取
@@ -802,8 +826,11 @@ export function renderStampSync(stamp, stampIdx) {
 
 export function renderAnnotSync(annot, res) {
   const b = annot.boundary || { x: 0, y: 0, w: 0, h: 0 };
-  const rawBlend = String(annot.blendMode || "Normal").toLowerCase();
-  const blend = BLEND_MODES.has(rawBlend) ? rawBlend : "normal";
+  let blend = ofdBlendToCss(annot.blendMode);
+  // GB/T 33190-2016 高亮注释（Subtype/Type="Highlight"）默认按荧光笔正片叠底渲染，避免覆盖正文时导致黑字发灰
+  if (blend === "normal" && /^highlight$/i.test(annot.annotType || "")) {
+    blend = "multiply";
+  }
   const style = blend === "normal" ? "" : ` style="mix-blend-mode:${blend}"`;
   const parts = [];
   for (const o of annot.objects || []) parts.push(renderObjectSync(o, res));

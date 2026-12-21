@@ -245,6 +245,8 @@ function parsePathObject(el, layerDp, ctx) {
     abbreviatedData: abbr ? text(abbr) : "",
     rule: attr(el, "Rule"),
     drawParam: attr(el, "DrawParam") || layerDp,
+    blendMode: attr(el, "BlendMode") || null,
+    alpha: num(el, "Alpha", null),
     clips: clipsEl ? parseClipsEl(clipsEl, ctx) : null,
   };
 }
@@ -324,6 +326,8 @@ function parseTextObject(el, layerDp, ctx) {
     textCodes,
     glyphMap: buildGlyphMapFromSegments(glyphSegments),
     drawParam: a.DrawParam || layerDp,
+    blendMode: a.BlendMode || null,
+    alpha: parseNumAttr(a.Alpha, null),
     clips: clipsEl ? parseClipsEl(clipsEl, ctx) : null,
   };
 }
@@ -331,9 +335,12 @@ function parseTextObject(el, layerDp, ctx) {
 function parseImageObject(el, ctx) {
   return {
     type: "image",
+    id: attr(el, "ID"),
     boundary: parseBox(attr(el, "Boundary")),
     ctm: parseMatrix(attr(el, "CTM")),
     resourceId: attr(el, "ResourceID"),
+    blendMode: attr(el, "BlendMode") || null,
+    alpha: num(el, "Alpha", null),
     clips: parseClips(el, ctx),
   };
 }
@@ -581,12 +588,16 @@ function scanTextObjAttrs(str, i, n, obj) {
       else if (c0 === 72 && str.startsWith("HScale", anStart)) obj.hScale = parseNumSlice(str, vs, ve, 1);
       else if (c0 === 73 && str.startsWith("Italic", anStart)) obj.italic = parseBoolSlice(str, vs, ve, false);
       else if (c0 === 83 && str.startsWith("Stroke", anStart)) obj.stroke = parseBoolSlice(str, vs, ve, false);
+    } else if (anLen === 5 && c0 === 65 && str.startsWith("Alpha", anStart)) {
+      obj.alpha = parseNumSlice(str, vs, ve, null);
     } else if (anLen === 9) {
       if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
         const dp = decodeSlice(str, vs, ve);
         if (dp) obj.drawParam = dp;
       } else if (c0 === 76 && str.startsWith("LineWidth", anStart)) {
         obj.lineWidth = parseNumSlice(str, vs, ve, null);
+      } else if (c0 === 66 && str.startsWith("BlendMode", anStart)) {
+        obj.blendMode = decodeSlice(str, vs, ve) || null;
       }
     } else if (anLen === 13) {
       if (c0 === 82 && str.startsWith("ReadDirection", anStart)) obj.readDirection = parseNumSlice(str, vs, ve, 0);
@@ -662,6 +673,8 @@ function scanPathObjAttrs(str, i, n, obj) {
     } else if (anLen === 4) {
       if (c0 === 70 && str.startsWith("Fill", anStart)) obj.fill = parseBoolSlice(str, vs, ve, false);
       else if (c0 === 82 && str.startsWith("Rule", anStart)) obj.rule = decodeSlice(str, vs, ve);
+    } else if (anLen === 5 && c0 === 65 && str.startsWith("Alpha", anStart)) {
+      obj.alpha = parseNumSlice(str, vs, ve, null);
     } else if (anLen === 6 && c0 === 83 && str.startsWith("Stroke", anStart)) {
       obj.stroke = parseBoolSlice(str, vs, ve, true);
     } else if (anLen === 9) {
@@ -669,6 +682,8 @@ function scanPathObjAttrs(str, i, n, obj) {
       else if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
         const dp = decodeSlice(str, vs, ve);
         if (dp) obj.drawParam = dp;
+      } else if (c0 === 66 && str.startsWith("BlendMode", anStart)) {
+        obj.blendMode = decodeSlice(str, vs, ve) || null;
       }
     } else if (anLen === 11 && c0 === 68 && str.startsWith("DashPattern", anStart)) {
       obj.dash = decodeSlice(str, vs, ve) || null;
@@ -884,7 +899,8 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
     else if (an === "DrawParam") tmpDp = v;
   };
   const onImageAttr = (an, v) => {
-    if (an === "Boundary") tmpBound = v;
+    if (an === "ID") tmpId = v;
+    else if (an === "Boundary") tmpBound = v;
     else if (an === "CTM") tmpCtm = v;
     else if (an === "ResourceID") tmpResId = v;
   };
@@ -1313,6 +1329,7 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         continue;
       }
       if (tagLen === 11 && tagC0 === 73 && str.startsWith("ImageObject", tagStart)) {
+        tmpId = null;
         tmpBound = null;
         tmpCtm = null;
         tmpResId = null;
@@ -1320,6 +1337,7 @@ function parseDirectXml(str, pagePath, ctx, isUnit) {
         const selfClosing = resEnd < 0;
         const obj = {
           type: "image",
+          id: tmpId,
           boundary: parseBox(tmpBound),
           ctm: parseMatrix(tmpCtm),
           resourceId: tmpResId,

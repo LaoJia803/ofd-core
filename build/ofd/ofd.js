@@ -4611,6 +4611,8 @@
       abbreviatedData: abbr ? text(abbr) : "",
       rule: attr(el, "Rule"),
       drawParam: attr(el, "DrawParam") || layerDp,
+      blendMode: attr(el, "BlendMode") || null,
+      alpha: num(el, "Alpha", null),
       clips: clipsEl ? parseClipsEl(clipsEl, ctx) : null
     };
   }
@@ -4680,15 +4682,20 @@
       textCodes,
       glyphMap: buildGlyphMapFromSegments(glyphSegments),
       drawParam: a.DrawParam || layerDp,
+      blendMode: a.BlendMode || null,
+      alpha: parseNumAttr(a.Alpha, null),
       clips: clipsEl ? parseClipsEl(clipsEl, ctx) : null
     };
   }
   function parseImageObject(el, ctx) {
     return {
       type: "image",
+      id: attr(el, "ID"),
       boundary: parseBox(attr(el, "Boundary")),
       ctm: parseMatrix(attr(el, "CTM")),
       resourceId: attr(el, "ResourceID"),
+      blendMode: attr(el, "BlendMode") || null,
+      alpha: num(el, "Alpha", null),
       clips: parseClips(el, ctx)
     };
   }
@@ -4923,12 +4930,16 @@
         else if (c0 === 72 && str.startsWith("HScale", anStart)) obj.hScale = parseNumSlice(str, vs, ve, 1);
         else if (c0 === 73 && str.startsWith("Italic", anStart)) obj.italic = parseBoolSlice(str, vs, ve, false);
         else if (c0 === 83 && str.startsWith("Stroke", anStart)) obj.stroke = parseBoolSlice(str, vs, ve, false);
+      } else if (anLen === 5 && c0 === 65 && str.startsWith("Alpha", anStart)) {
+        obj.alpha = parseNumSlice(str, vs, ve, null);
       } else if (anLen === 9) {
         if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
           const dp = decodeSlice(str, vs, ve);
           if (dp) obj.drawParam = dp;
         } else if (c0 === 76 && str.startsWith("LineWidth", anStart)) {
           obj.lineWidth = parseNumSlice(str, vs, ve, null);
+        } else if (c0 === 66 && str.startsWith("BlendMode", anStart)) {
+          obj.blendMode = decodeSlice(str, vs, ve) || null;
         }
       } else if (anLen === 13) {
         if (c0 === 82 && str.startsWith("ReadDirection", anStart)) obj.readDirection = parseNumSlice(str, vs, ve, 0);
@@ -5006,6 +5017,8 @@
       } else if (anLen === 4) {
         if (c0 === 70 && str.startsWith("Fill", anStart)) obj.fill = parseBoolSlice(str, vs, ve, false);
         else if (c0 === 82 && str.startsWith("Rule", anStart)) obj.rule = decodeSlice(str, vs, ve);
+      } else if (anLen === 5 && c0 === 65 && str.startsWith("Alpha", anStart)) {
+        obj.alpha = parseNumSlice(str, vs, ve, null);
       } else if (anLen === 6 && c0 === 83 && str.startsWith("Stroke", anStart)) {
         obj.stroke = parseBoolSlice(str, vs, ve, true);
       } else if (anLen === 9) {
@@ -5013,6 +5026,8 @@
         else if (c0 === 68 && str.startsWith("DrawParam", anStart)) {
           const dp = decodeSlice(str, vs, ve);
           if (dp) obj.drawParam = dp;
+        } else if (c0 === 66 && str.startsWith("BlendMode", anStart)) {
+          obj.blendMode = decodeSlice(str, vs, ve) || null;
         }
       } else if (anLen === 11 && c0 === 68 && str.startsWith("DashPattern", anStart)) {
         obj.dash = decodeSlice(str, vs, ve) || null;
@@ -5196,7 +5211,8 @@
       else if (an === "DrawParam") tmpDp = v;
     };
     const onImageAttr = (an, v) => {
-      if (an === "Boundary") tmpBound = v;
+      if (an === "ID") tmpId = v;
+      else if (an === "Boundary") tmpBound = v;
       else if (an === "CTM") tmpCtm = v;
       else if (an === "ResourceID") tmpResId = v;
     };
@@ -5592,6 +5608,7 @@
           continue;
         }
         if (tagLen === 11 && tagC0 === 73 && str.startsWith("ImageObject", tagStart)) {
+          tmpId = null;
           tmpBound = null;
           tmpCtm = null;
           tmpResId = null;
@@ -5599,6 +5616,7 @@
           const selfClosing = resEnd2 < 0;
           const obj = {
             type: "image",
+            id: tmpId,
             boundary: parseBox(tmpBound),
             ctm: parseMatrix(tmpCtm),
             resourceId: tmpResId,
@@ -6861,14 +6879,29 @@
       const annotRoot = parseXml(annotXmlText).documentElement;
       for (const annot of children(annotRoot, "Annot")) {
         if (!bool(annot, "Visible", true)) continue;
-        const type = attr(annot, "Type");
+        const annotId = attr(annot, "ID") || "";
+        const type = attr(annot, "Type") || "";
         const subtype = attr(annot, "Subtype") || type;
+        const creator = attr(annot, "Creator") || "";
+        const lastModDate = attr(annot, "LastModDate") || "";
+        const remarkEl = child(annot, "Remark");
+        const remark = remarkEl ? text(remarkEl) : "";
         const appearance = child(annot, "Appearance");
         const app = appearance ? parseAppearance(appearance, ctx) : null;
+        const baseMeta = {
+          id: annotId,
+          type,
+          subtype,
+          creator,
+          lastModDate,
+          remark,
+          annotPath
+        };
         if (type === "Stamp") {
           if (subtype === "SignatureInFile") continue;
           if (app && app.objects.length) {
             stamps.push({
+              ...baseMeta,
               pageRef: pageId,
               boundary: app.boundary,
               annotType: subtype,
@@ -6878,6 +6911,7 @@
             });
           } else if (appearance) {
             stamps.push({
+              ...baseMeta,
               pageRef: pageId,
               boundary: app.boundary,
               clip: null,
@@ -6900,6 +6934,7 @@
             if (k.toLowerCase() === "url" && params[k]) url = params[k];
           if (app && (app.objects.length || url)) {
             stamps.push({
+              ...baseMeta,
               pageRef: pageId,
               boundary: app.boundary,
               annotType: "Link",
@@ -6913,6 +6948,7 @@
         }
         if (app && app.objects.length) {
           stamps.push({
+            ...baseMeta,
             pageRef: pageId,
             boundary: app.boundary,
             annotType: subtype,
@@ -8333,19 +8369,37 @@
     }
     return null;
   }
-  function renderObjectSync(obj, res, depth = 0) {
+  function ofdBlendToCss(raw) {
+    if (!raw) return "normal";
+    const css = String(raw).replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+    return BLEND_MODES.has(css) ? css : "normal";
+  }
+  function renderObjectSync(obj, res, depth = 0, editable = false) {
     const built = buildObjectSvgSync(obj, res, depth);
     if (!built || !built.inner) return "";
-    if (!obj.clips || !obj.clips.length) {
-      return `<g transform="${built.transform}">${built.inner}</g>`;
+    let editAttrs = "";
+    if (editable && depth === 0 && obj.id != null) {
+      const b = obj.boundary || { x: 0, y: 0, w: 0, h: 0 };
+      editAttrs = ` data-ofd-id="${escapeXml(String(obj.id))}" data-ofd-type="${obj.type}" data-ofd-box="${b.x} ${b.y} ${b.w} ${b.h}"`;
     }
-    return applyClips(
+    let extraAttrs = editAttrs;
+    const blend = ofdBlendToCss(obj.blendMode);
+    if (blend !== "normal") extraAttrs += ` style="mix-blend-mode:${blend}"`;
+    if (obj.alpha != null && isFinite(obj.alpha) && obj.alpha < 255) {
+      const op = Math.max(0, Math.min(1, obj.alpha / 255));
+      extraAttrs += ` opacity="${op.toFixed(4)}"`;
+    }
+    if (!obj.clips || !obj.clips.length) {
+      return `<g transform="${built.transform}"${extraAttrs}>${built.inner}</g>`;
+    }
+    const clipped = applyClips(
       built.inner,
       built.transform,
       obj.clips,
       obj.boundary || { x: 0, y: 0, w: 0, h: 0 },
       res
     );
+    return extraAttrs ? `<g${extraAttrs}>${clipped}</g>` : clipped;
   }
   function collectObjectResources(obj, res, imgIds, fontIds, seenUnits) {
     if (!obj) return;
@@ -8486,8 +8540,10 @@
   }
   function renderAnnotSync(annot, res) {
     const b = annot.boundary || { x: 0, y: 0, w: 0, h: 0 };
-    const rawBlend = String(annot.blendMode || "Normal").toLowerCase();
-    const blend = BLEND_MODES.has(rawBlend) ? rawBlend : "normal";
+    let blend = ofdBlendToCss(annot.blendMode);
+    if (blend === "normal" && /^highlight$/i.test(annot.annotType || "")) {
+      blend = "multiply";
+    }
     const style = blend === "normal" ? "" : ` style="mix-blend-mode:${blend}"`;
     const parts = [];
     for (const o of annot.objects || []) parts.push(renderObjectSync(o, res));
@@ -8512,8 +8568,8 @@
 
   // ofd/display/api.js
   var SVG_CACHE_MAX = 256;
-  function svgCacheKey(pageIndex) {
-    return String(pageIndex);
+  function svgCacheKey(pageIndex, editable) {
+    return editable ? pageIndex + ":edit" : String(pageIndex);
   }
   function svgWidthAttr(opts) {
     const width = Number(opts && opts.width);
@@ -8521,8 +8577,9 @@
   }
   async function renderPageToString(ofd, pageIndex, opts) {
     opts = opts || {};
+    const editable = !!opts.editable;
     if (!ofd._svgCache) ofd._svgCache = new LRUCache(SVG_CACHE_MAX);
-    const cacheKey = svgCacheKey(pageIndex);
+    const cacheKey = svgCacheKey(pageIndex, editable);
     const widthAttr = svgWidthAttr(opts);
     const cached = ofd._svgCache.get(cacheKey);
     if (cached !== void 0)
@@ -8597,10 +8654,12 @@
     const bodyParts = [
       `<rect x="0" y="0" width="${pageW}" height="${pageH}" fill="#ffffff"/>`
     ];
+    const pageLayerSet = editable ? new Set(page.layers) : null;
     for (let li = 0; li < layers.length; li++) {
+      const isPageLayer = editable && pageLayerSet.has(layers[li]);
       const objs = layers[li].objects;
       for (let oi = 0; oi < objs.length; oi++)
-        bodyParts.push(renderObjectSync(objs[oi], doc.res));
+        bodyParts.push(renderObjectSync(objs[oi], doc.res, 0, isPageLayer));
     }
     if (doc.stamps && pageId) {
       let stampIdx = 0;
@@ -8791,7 +8850,8 @@
       parseXml,
       hashBytes,
       base64ToBytes,
-      decodeEntities
+      decodeEntities,
+      getFontCmap
     }
   };
   OFD.version = "1.0.4";

@@ -28,8 +28,8 @@ import { _profiling, flushProfile, mark } from "../shared/util.js";
 
 // ==================== SVG 缓存 ====================
 const SVG_CACHE_MAX = 256;
-function svgCacheKey(pageIndex) {
-  return String(pageIndex);
+function svgCacheKey(pageIndex, editable) {
+  return editable ? pageIndex + ":edit" : String(pageIndex);
 }
 function svgWidthAttr(opts) {
   const width = Number(opts && opts.width);
@@ -37,8 +37,9 @@ function svgWidthAttr(opts) {
 }
 export async function renderPageToString(ofd, pageIndex, opts) {
   opts = opts || {};
+  const editable = !!opts.editable;
   if (!ofd._svgCache) ofd._svgCache = new LRUCache(SVG_CACHE_MAX);
-  const cacheKey = svgCacheKey(pageIndex);
+  const cacheKey = svgCacheKey(pageIndex, editable);
   const widthAttr = svgWidthAttr(opts);
   const cached = ofd._svgCache.get(cacheKey);
   // 缓存只存与宽度无关的 head/mid/body，各缩放级别共享同一份页面内容
@@ -134,10 +135,12 @@ export async function renderPageToString(ofd, pageIndex, opts) {
   const bodyParts = [
     `<rect x="0" y="0" width="${pageW}" height="${pageH}" fill="#ffffff"/>`,
   ];
+  const pageLayerSet = editable ? new Set(page.layers) : null;
   for (let li = 0; li < layers.length; li++) {
+    const isPageLayer = editable && pageLayerSet.has(layers[li]);
     const objs = layers[li].objects;
     for (let oi = 0; oi < objs.length; oi++)
-      bodyParts.push(renderObjectSync(objs[oi], doc.res));
+      bodyParts.push(renderObjectSync(objs[oi], doc.res, 0, isPageLayer));
   }
   if (doc.stamps && pageId) {
     let stampIdx = 0;

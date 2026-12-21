@@ -13,7 +13,7 @@ import {
   renderPage,
   renderPageToString,
 } from "./display/api.js";
-import { setFontBase } from "./display/font.js";
+import { getFontCmap, setFontBase } from "./display/font.js";
 import { resolvePath } from "./shared/path.js";
 import { getLastProfile, setProfiling } from "./shared/util.js";
 
@@ -46,6 +46,7 @@ const OFD = {
     hashBytes,
     base64ToBytes,
     decodeEntities,
+    getFontCmap,
   },
 };
 

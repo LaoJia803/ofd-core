@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OFDEdit — OFD 在线编辑器</title>
+<link rel="stylesheet" href="editor.css">
+</head>
+<body>
+<div class="app">
+  <!-- 第一行：标题与 4 大选项卡 -->
+  <div class="titlebar">
+    <div class="brand-area">
+      <span class="logo-badge">O</span>
+      <span class="brand-name">OFDEdit</span>
+      <select id="sampleSelect" class="doc-title-select" data-ui-select="ghost" title="切换内置样例">
+        <option value="../test/ofdFile/6.2.001 正常文件结构.ofd">国标标准文档（2页·无签章）</option>
+        <option value="../test/ofdFile/6.3.001 包含图像.ofd">含图像文档（无签章）</option>
+        <option value="../test/ofdFile/6.4.001 矢量图形.ofd">矢量图形文档（无签章）</option>
+        <option value="../test/ofdFile/1.ofd">1.ofd（含4签章·只读锁定）</option>
+        <option value="../test/ofdFile/dzfp_25372000000180904281.ofd">电子发票（含签章·只读锁定）</option>
+      </select>
+      <button class="btn ghost" id="btnFileMenu" title="新建、打开 OFD、导入 PDF 或打印" style="padding-right:7px;">
+        <span class="icon icon-file-plus"></span>
+        <span>文件</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-left:1px;opacity:0.7;"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+      </button>
+      <button class="btn ghost" id="btnSave" disabled title="保存 OFD (Ctrl+S)">
+        <span class="icon icon-save"></span>
+        <span>保存</span>
+      </button>
+      <input type="file" id="fileInput" accept=".ofd" style="display:none">
+      <input type="file" id="pdfInput" accept=".pdf,application/pdf" style="display:none">
+      <input type="file" id="imgInput" accept="image/png,image/jpeg" style="display:none">
+    </div>
+
+    <div class="tabs" id="ribbonTabs">
+      <button class="tab active" data-tab="edit">编辑</button>
+      <button class="tab" data-tab="annotate">批注</button>
+      <button class="tab" data-tab="page">页面</button>
+      <button class="tab" data-tab="view">视图</button>
+    </div>
+
+    <div class="header-actions">
+      <button class="btn" id="btnToggleReadOnly" title="切换只读浏览 / 编辑模式">
+        <span class="icon icon-read-only"></span>
+        <span id="readOnlyLabel">进入只读</span>
+      </button>
+      <button class="btn" id="btnPrint" disabled title="打印文档 (Ctrl+P)">
+        <span class="icon icon-printer"></span>
+        <span>打印</span>
+      </button>
+      <button class="btn primary" id="btnExport" disabled title="导出 OFD / PDF / 归档包" style="padding-right:9px;">
+        <span class="icon icon-download"></span>
+        <span>导出</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-left:1px;opacity:0.85;"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- 第二行：Ribbon 工具栏 -->
+  <div class="ribbon">
+    <!-- 编辑 Tab -->
+    <div class="ribbon-group active" data-group="edit">
+      <button class="btn ghost" id="btnUndo" disabled title="撤销 (Ctrl+Z)"><span class="icon icon-undo"></span></button>
+      <button class="btn ghost" id="btnRedo" disabled title="重做 (Ctrl+Y)"><span class="icon icon-redo"></span></button>
+      <span class="sep"></span>
+      <select id="fontSelect" data-ui-select="font" title="字体">
+        <option value="SimSun">宋体 (SimSun)</option>
+        <option value="SimHei">黑体 (SimHei)</option>
+        <option value="KaiTi">楷体 (KaiTi)</option>
+        <option value="FangSong">仿宋 (FangSong)</option>
+        <option value="Microsoft YaHei">微软雅黑</option>
+        <option value="Times New Roman">Times New Roman</option>
+      </select>
+      <select id="sizeSelect" data-ui-select="size" title="字号">
+        <option value="3.18">小五</option>
+        <option value="3.70">五号</option>
+        <option value="4.23" selected>小四</option>
+        <option value="4.94">四号</option>
+        <option value="5.29">小三</option>
+        <option value="5.64">三号</option>
+        <option value="6.35">小二</option>
+        <option value="7.76">二号</option>
+        <option value="9.17">一号</option>
+      </select>
+      <button class="btn ghost" id="btnSizeUp" title="增大字号"><span class="icon icon-font-up"></span></button>
+      <button class="btn ghost" id="btnSizeDown" title="减小字号"><span class="icon icon-font-down"></span></button>
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnBold" title="加粗"><span class="icon icon-bold"></span></button>
+      <button class="btn ghost" id="btnItalic" title="斜体"><span class="icon icon-italic"></span></button>
+      <input type="color" id="colorInput" value="#000000" title="文字颜色">
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnAlignLeft" title="左对齐"><span class="icon icon-align-left"></span></button>
+      <button class="btn ghost" id="btnAlignCenter" title="居中对齐"><span class="icon icon-align-center"></span></button>
+      <button class="btn ghost" id="btnAlignRight" title="右对齐"><span class="icon icon-align-right"></span></button>
+      <button class="btn ghost" id="btnFirstLineIndent" title="首行缩进" style="padding:0 4px 0 6px;gap:2px;">
+        <span class="icon icon-first-line-indent"></span>
+        <span class="annot-caret" id="indentCaret" title="选择缩进字符"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <button class="btn ghost" id="btnLineHeight" title="段落行高" style="padding:0 4px 0 6px;gap:2px;">
+        <span class="icon icon-line-height"></span>
+        <span class="annot-caret" id="lhCaret" title="设置行高大小"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn" id="btnAddText" disabled title="点击后再点页面任意位置放置文本框">
+        <span class="icon icon-textbox"></span>
+        <span>文本框</span>
+      </button>
+      <button class="btn" id="btnAddImg" disabled title="插入本地 PNG/JPEG 图片">
+        <span class="icon icon-image"></span>
+        <span>图片</span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn" id="btnHeaderFooterMenu" disabled title="添加、更新或删除文档页眉页脚" style="padding-right:8px;">
+        <span class="icon icon-header-footer"></span>
+        <span>页眉页脚</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-left:1px;opacity:0.7;"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+      </button>
+      <button class="btn" id="btnPageNumMenu" disabled title="添加、更新或删除文档页码" style="padding-right:8px;">
+        <span class="icon icon-page-number"></span>
+        <span>页码</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-left:1px;opacity:0.7;"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+      </button>
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnFindReplace" title="查找与替换 (Ctrl+F / Ctrl+H)">
+        <span class="icon icon-search"></span>
+        <span>查找</span>
+      </button>
+      <button class="btn ghost danger" id="btnDeleteObj" disabled title="删除选中对象 (Delete)">
+        <span class="icon icon-trash"></span>
+      </button>
+    </div>
+
+    <!-- 批注 Tab -->
+    <div class="ribbon-group" data-group="annotate">
+      <button class="btn active" id="toolSelect" title="划选页面任意文字弹出批注快捷条">
+        <span class="icon icon-text-cursor"></span>
+        <span>划词批注</span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn annot-color-btn" id="toolHighlight" data-annot-tool="highlight" title="划选文字直接添加高亮批注（BlendMode=Darken）">
+        <span class="annot-ico-wrap"><span class="icon icon-highlight"></span><span class="annot-color-bar" style="background:#ffdd00;"></span></span>
+        <span>高亮</span>
+        <span class="annot-caret" data-caret-for="highlight" title="选择高亮颜色"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <button class="btn annot-color-btn" id="toolUnderline" data-annot-tool="underline" title="划选文字直接添加下划线批注">
+        <span class="annot-ico-wrap"><span class="icon icon-underline"></span><span class="annot-color-bar" style="background:#16a34a;"></span></span>
+        <span>下划线</span>
+        <span class="annot-caret" data-caret-for="underline" title="选择下划线颜色"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <button class="btn annot-color-btn" id="toolStrikeout" data-annot-tool="strikeout" title="划选文字直接添加删除线批注">
+        <span class="annot-ico-wrap"><span class="icon icon-strikeout"></span><span class="annot-color-bar" style="background:#dc2626;"></span></span>
+        <span>删除线</span>
+        <span class="annot-caret" data-caret-for="strikeout" title="选择删除线颜色"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn annot-color-btn" id="toolPen" data-annot-tool="pen" title="在页面自由手写/圈画批注">
+        <span class="annot-ico-wrap"><span class="icon icon-pen"></span><span class="annot-color-bar" style="background:#1e293b;"></span></span>
+        <span>自由画笔</span>
+        <span class="annot-caret" data-caret-for="pen" title="选择画笔颜色"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <button class="btn annot-color-btn" id="toolRectAnnot" data-annot-tool="rectangle" title="在页面拖拽添加矩形框批注">
+        <span class="annot-ico-wrap"><span class="icon icon-rect"></span><span class="annot-color-bar" style="background:#dc2626;"></span></span>
+        <span>矩形批注</span>
+        <span class="annot-caret" data-caret-for="rectangle" title="选择矩形颜色"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <button class="btn annot-color-btn" id="toolNote" data-annot-tool="note" title="点击页面添加文字便签批注">
+        <span class="annot-ico-wrap"><span class="icon icon-note"></span><span class="annot-color-bar" style="background:#eab308;"></span></span>
+        <span>便签</span>
+        <span class="annot-caret" data-caret-for="note" title="选择便签颜色"><svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M1.8 3.2L5 7.2L8.2 3.2Z"/></svg></span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn" id="btnWatermarkMenu" title="水印管理（添加水印 / 删除水印）" style="padding-right:8px;">
+        <span class="icon icon-watermark"></span>
+        <span>水印</span>
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-left:1px;opacity:0.7;"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+      </button>
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnOpenAnnotPanel" title="打开左侧批注列表">
+        <span class="icon icon-comments"></span>
+        <span>批注列表 (<span id="annotCountBadge">0</span>)</span>
+      </button>
+    </div>
+
+    <!-- 页面 Tab -->
+    <div class="ribbon-group" data-group="page">
+      <button class="btn" id="btnAddPage" disabled title="在当前页后新增空白页">
+        <span class="icon icon-page-add"></span>
+        <span>新增空白页</span>
+      </button>
+      <button class="btn" id="btnPageUp" disabled title="将当前页向前移动">
+        <span class="icon icon-arrow-up"></span>
+        <span>前移</span>
+      </button>
+      <button class="btn" id="btnPageDown" disabled title="将当前页向后移动">
+        <span class="icon icon-arrow-down"></span>
+        <span>后移</span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn" id="btnRotateLeft" disabled title="当前页逆时针旋转 90°">
+        <span class="icon icon-rotate-ccw"></span>
+        <span>向左旋转</span>
+      </button>
+      <button class="btn" id="btnRotateRight" disabled title="当前页顺时针旋转 90°">
+        <span class="icon icon-rotate-cw"></span>
+        <span>向右旋转</span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn danger" id="btnDelPage" disabled title="删除当前页">
+        <span class="icon icon-trash"></span>
+        <span>删除当前页</span>
+      </button>
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnPrevPage" disabled title="上一页">
+        <span class="icon icon-chevron-left"></span>
+        <span>上一页</span>
+      </button>
+      <button class="btn ghost" id="btnNextPage" disabled title="下一页">
+        <span>下一页</span>
+        <span class="icon icon-chevron-right"></span>
+      </button>
+    </div>
+
+    <!-- 视图 Tab -->
+    <div class="ribbon-group" data-group="view">
+      <button class="btn active" id="btnToggleNav" title="开关左侧页面导航栏">
+        <span class="icon icon-sidebar-pages"></span>
+        <span>页面导航栏</span>
+      </button>
+      <button class="btn active" id="btnToggleRuler" title="开关水平标尺">
+        <span class="icon icon-ruler"></span>
+        <span>水平标尺</span>
+      </button>
+      <button class="btn active" id="btnToggleMargins" title="开关段落虚线框">
+        <span class="icon icon-wireframe"></span>
+        <span>显示线框</span>
+      </button>
+      <button class="btn" id="btnToggleLineNumbers" title="在页面左侧外栏显示/隐藏行号">
+        <span class="icon icon-line-numbers"></span>
+        <span>行号</span>
+      </button>
+      <button class="btn" id="btnToggleParaNumbers" title="在页面左侧外栏显示/隐藏段落号">
+        <span class="icon icon-para-numbers"></span>
+        <span>段落号</span>
+      </button>
+      <span class="sep"></span>
+      <a class="btn ghost" href="../test/example-intro.html" style="text-decoration:none;">
+        <span class="icon icon-external-link"></span>
+        <span>工具链介绍</span>
+      </a>
+      <a class="btn ghost" href="../web/viewer.html" style="text-decoration:none;">
+        <span class="icon icon-external-link"></span>
+        <span>OFD 预览器</span>
+      </a>
+    </div>
+  </div>
+
+  <!-- 签章安全提示与一键剥离横幅 -->
+  <div class="sig-banner" id="sigBanner">
+    <span id="sigBannerText">检测到文档包含数字签章，当前为只读保护模式。</span>
+    <button class="btn warn" id="btnStripSig">剥离签章并解锁编辑（另存为未签章副本）</button>
+  </div>
+
+  <!-- 主工作区 -->
+  <div class="main">
+    <div class="left-rail">
+      <button class="rail-btn" id="railNavBtn" title="页面缩略图"><span class="icon icon-sidebar-pages"></span></button>
+      <button class="rail-btn" id="railObjBtn" title="文件对象"><span class="icon icon-layers"></span></button>
+      <button class="rail-btn" id="railAnnotBtn" title="批注列表（按国标归类）"><span class="icon icon-comments"></span></button>
+      <button class="rail-btn" id="railInfoBtn" title="文档信息"><span class="icon icon-info"></span></button>
+      <button class="rail-btn" id="railAiBtn" title="AI 公文助手（对话生成与修改）"><span class="icon icon-ai-sparkle"></span></button>
+    </div>
+
+    <div class="side-drawer" id="sideDrawer">
+      <div class="drawer-head">
+        <span id="drawerTitle">页面导航</span>
+        <button class="btn ghost" id="btnCloseDrawer" title="关闭面板" style="padding:2px 4px;height:22px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </div>
+
+    <div class="canvas-col">
+      <div class="ruler-bar" id="rulerBar">
+        <div class="ruler-track" id="rulerTrack" style="width:794px;">
+          <div class="ruler-ticks" id="rulerTicks"></div>
+        </div>
+      </div>
+      <!-- 悬浮查找与替换面板（Ctrl+F / Ctrl+H） -->
+      <div class="find-bar" id="findReplaceBar" role="dialog" aria-label="查找与替换">
+        <div class="find-row">
+          <input type="text" class="find-input" id="findInput" placeholder="查找文字…">
+          <span class="find-count" id="findCount">0 / 0</span>
+          <button type="button" class="find-mini-btn" id="findCaseBtn" title="区分大小写">Aa</button>
+          <button type="button" class="find-mini-btn" id="findPrevBtn" title="上一处 (Shift+Enter)">↑</button>
+          <button type="button" class="find-mini-btn" id="findNextBtn" title="下一处 (Enter)">↓</button>
+          <button type="button" class="find-mini-btn" id="findCloseBtn" title="关闭 (Esc)"><span class="icon sm icon-close"></span></button>
+        </div>
+        <div class="find-row" id="replaceRow">
+          <input type="text" class="find-input" id="replaceInput" placeholder="替换为…">
+          <button type="button" class="btn" id="btnReplaceOne" style="height:26px;padding:0 8px;font-size:12px;">替换</button>
+          <button type="button" class="btn primary" id="btnReplaceAll" style="height:26px;padding:0 8px;font-size:12px;">全部</button>
+        </div>
+      </div>
+      <div class="scroll-area" id="scrollArea">
+        <div id="editorMount"></div>
+      </div>
+      <!-- AI 公文助手操作态：画布四周流光渐变 + 下方居中状态与接管浮条 -->
+      <div class="agent-canvas-glow" id="agentCanvasGlow" aria-hidden="true"></div>
+      <div class="agent-canvas-hud" id="agentCanvasHud" role="status" aria-live="polite">
+        <span class="agent-hud-dot" aria-hidden="true"></span>
+        <span class="agent-hud-text">公文助手操作中，请稍后</span>
+        <button type="button" class="agent-takeover-btn" id="btnAgentTakeover">接管</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部状态栏 -->
+  <div class="statusbar">
+    <div class="status-left">
+      <span id="statPages">0 页</span>
+      <span id="statChars">0 字</span>
+      <span id="statSave">未修改</span>
+      <span id="statFormat">OFD</span>
+      <span id="statusMsg" class="status-msg">正在加载文档…</span>
+    </div>
+    <div class="status-right">
+      <span id="statMode">编辑模式 · 单击任意文字原地修改</span>
+      <div class="zoom-ctrl">
+        <button class="zoom-btn" id="btnZoomOut" title="缩小"><span class="icon sm icon-zoom-out"></span></button>
+        <button type="button" class="zoom-trigger" id="btnZoomMenu" title="选择缩放比例">
+          <span id="zoomLabel">100%</span>
+          <svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.65;"><path d="M3 7.5L6 4.5L9 7.5"/></svg>
+        </button>
+        <button class="zoom-btn" id="btnZoomIn" title="放大"><span class="icon sm icon-zoom-in"></span></button>
+      </div>
+    </div>
+  </div>
+  <!-- 统一自定义输入弹窗（用于水印等内容输入，替代浏览器原生 prompt） -->
+  <div class="ui-modal-mask" id="uiInputModal">
+    <div class="ui-modal" role="dialog" aria-modal="true">
+      <div class="ui-modal-head">
+        <span id="uiModalTitle">输入内容</span>
+        <button class="btn ghost" id="uiModalClose" title="关闭" style="padding:2px 4px;height:22px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="ui-modal-body">
+        <label class="ui-field-label" id="uiModalLabel" for="uiModalInput">内容</label>
+        <input type="text" class="ui-input" id="uiModalInput" autocomplete="off">
+        <div class="ui-preset-chips" id="uiModalPresets"></div>
+      </div>
+      <div class="ui-modal-foot">
+        <button class="btn" id="uiModalCancel">取消</button>
+        <button class="btn primary" id="uiModalConfirm">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 添加水印自定义模态框 -->
+  <div class="ui-modal-mask" id="wmAddModal">
+    <div class="ui-modal wm-modal" role="dialog" aria-modal="true">
+      <div class="ui-modal-head">
+        <div class="wm-head-title">
+          <span class="wm-head-icon"><span class="icon icon-watermark"></span></span>
+          <span>添加文档水印</span>
+          <span class="wm-head-sub">支持全页、奇偶页或自定义页码范围</span>
+        </div>
+        <button class="btn ghost" id="wmAddClose" title="关闭" style="padding:2px 4px;height:22px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="ui-modal-body" style="padding:16px 18px;">
+        <div class="wm-layout">
+          <div class="wm-form">
+            <!-- 分组 1：内容与字体样式 -->
+            <div class="wm-section">
+              <div class="wm-row" style="align-items:flex-start;">
+                <span class="wm-row-label" style="padding-top:7px;">水印文本</span>
+                <div class="wm-row-ctrl" style="flex-direction:column;align-items:stretch;">
+                  <input type="text" class="ui-input" id="wmText" value="内部资料 · 请勿外传" placeholder="请输入水印文字…" style="height:32px;">
+                  <div class="wm-preset-row" id="wmPresets">
+                    <button type="button" class="wm-preset-tag">内部资料 · 请勿外传</button>
+                    <button type="button" class="wm-preset-tag">机密文件</button>
+                    <button type="button" class="wm-preset-tag">草稿</button>
+                    <button type="button" class="wm-preset-tag">样本</button>
+                    <button type="button" class="wm-preset-tag">严禁复制</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="wm-row">
+                <span class="wm-row-label">字体颜色</span>
+                <div class="wm-row-ctrl">
+                  <select id="wmFont" data-ui-select="font" title="水印字体">
+                    <option value="SimHei" selected>黑体 (SimHei)</option>
+                    <option value="SimSun">宋体 (SimSun)</option>
+                    <option value="KaiTi">楷体 (KaiTi)</option>
+                    <option value="FangSong">仿宋 (FangSong)</option>
+                    <option value="Microsoft YaHei">微软雅黑</option>
+                    <option value="Times New Roman">Times New Roman</option>
+                  </select>
+                  <div class="wm-color-dots" id="wmColorDots">
+                    <button type="button" class="wm-color-dot active" data-color="#64748b" style="background:#64748b;" title="默认灰"></button>
+                    <button type="button" class="wm-color-dot" data-color="#dc2626" style="background:#dc2626;" title="警示红"></button>
+                    <button type="button" class="wm-color-dot" data-color="#2563eb" style="background:#2563eb;" title="科技蓝"></button>
+                    <button type="button" class="wm-color-dot" data-color="#d97706" style="background:#d97706;" title="琥珀黄"></button>
+                    <button type="button" class="wm-color-dot" data-color="#0f172a" style="background:#0f172a;" title="墨黑"></button>
+                    <input type="color" id="wmColor" value="#64748b" title="自定义颜色" style="width:22px;height:22px;border:1px solid var(--border);border-radius:50%;padding:1px;cursor:pointer;background:#fff;">
+                  </div>
+                </div>
+              </div>
+
+              <div class="wm-row">
+                <span class="wm-row-label">字号样式</span>
+                <div class="wm-row-ctrl">
+                  <input type="number" class="ui-input" id="wmSize" value="14" min="4" max="48" step="1" style="width:68px;height:28px;padding:0 8px;">
+                  <span style="font-size:11.5px;color:#94a3b8;">mm</span>
+                  <div class="wm-style-group">
+                    <button type="button" class="wm-style-btn active" id="wmBold" title="粗体"><span class="icon sm icon-bold"></span></button>
+                    <button type="button" class="wm-style-btn" id="wmUnderline" title="下划线"><span class="icon sm icon-underline"></span></button>
+                    <button type="button" class="wm-style-btn" id="wmItalic" title="斜体"><span class="icon sm icon-italic"></span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 分组 2：旋转、透明度与对齐 -->
+            <div class="wm-section">
+              <div class="wm-row">
+                <span class="wm-row-label">旋转角度</span>
+                <div class="wm-row-ctrl">
+                  <div class="wm-seg-group" id="wmAngleGroup">
+                    <button type="button" class="wm-seg-btn" data-val="45">45°</button>
+                    <button type="button" class="wm-seg-btn" data-val="0">水平</button>
+                    <button type="button" class="wm-seg-btn active" data-val="-45">-45°</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="wm-row">
+                <span class="wm-row-label">透明度</span>
+                <div class="wm-row-ctrl">
+                  <input type="range" class="wm-range" id="wmOpacity" min="5" max="100" value="30">
+                  <span class="wm-range-val" id="wmOpacityVal">30%</span>
+                </div>
+              </div>
+
+              <div class="wm-row">
+                <span class="wm-row-label">垂直对齐</span>
+                <div class="wm-row-ctrl">
+                  <div class="wm-seg-group" id="wmVAlignGroup">
+                    <button type="button" class="wm-seg-btn" data-val="top">顶部对齐</button>
+                    <button type="button" class="wm-seg-btn active" data-val="middle">居中</button>
+                    <button type="button" class="wm-seg-btn" data-val="bottom">底部对齐</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="wm-row">
+                <span class="wm-row-label">水平对齐</span>
+                <div class="wm-row-ctrl">
+                  <div class="wm-seg-group" id="wmHAlignGroup">
+                    <button type="button" class="wm-seg-btn" data-val="left">左对齐</button>
+                    <button type="button" class="wm-seg-btn active" data-val="center">居中</button>
+                    <button type="button" class="wm-seg-btn" data-val="right">右对齐</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 分组 3：应用范围 -->
+            <div class="wm-section">
+              <div class="wm-row" style="align-items:flex-start;">
+                <span class="wm-row-label" style="padding-top:5px;">应用于</span>
+                <div class="wm-row-ctrl" style="flex-direction:column;align-items:flex-start;">
+                  <div class="wm-seg-group" id="wmScopeGroup">
+                    <button type="button" class="wm-seg-btn active" data-val="all">全部页面</button>
+                    <button type="button" class="wm-seg-btn" data-val="odd">奇数页</button>
+                    <button type="button" class="wm-seg-btn" data-val="even">偶数页</button>
+                    <button type="button" class="wm-seg-btn" data-val="custom">自定义</button>
+                  </div>
+                  <input type="text" class="ui-input" id="wmCustomPages" placeholder="输入页码范围，如 1-2 或 3,4,6" style="width:100%;height:28px;margin-top:7px;display:none;">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="wm-preview-wrap">
+            <div class="wm-preview-page" id="wmPreviewPage">
+              <div class="wm-preview-skeleton">
+                <i style="width:52%;height:7px;margin:0 auto 6px;background:#cbd5e1;"></i>
+                <i style="width:100%;"></i><i style="width:94%;"></i><i style="width:88%;"></i><i style="width:70%;margin-bottom:6px;"></i>
+                <i style="width:100%;"></i><i style="width:96%;"></i><i style="width:92%;"></i><i style="width:60%;margin-bottom:6px;"></i>
+                <i style="width:100%;"></i><i style="width:90%;"></i><i style="width:82%;"></i>
+              </div>
+              <span class="wm-preview-text" id="wmPreviewText">内部资料 · 请勿外传</span>
+            </div>
+            <span class="wm-preview-caption">A4 页面实时预览</span>
+          </div>
+        </div>
+      </div>
+      <div class="ui-modal-foot">
+        <button class="btn" id="wmAddCancel">取消</button>
+        <button class="btn primary" id="wmAddConfirm">确定添加</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除水印自定义模态框 -->
+  <div class="ui-modal-mask" id="wmDelModal">
+    <div class="ui-modal" role="dialog" aria-modal="true" style="width:410px;">
+      <div class="ui-modal-head">
+        <span>删除文档水印</span>
+        <button class="btn ghost" id="wmDelClose" title="关闭" style="padding:2px 4px;height:22px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="ui-modal-body">
+        <label class="wm-radio-card active" id="wmDelCardAll">
+          <input type="radio" name="wmDelScope" value="all" checked>
+          <div>
+            <div style="font-weight:600;font-size:13px;">全部删除</div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">清除整篇文档所有页面上的水印</div>
+          </div>
+        </label>
+        <label class="wm-radio-card" id="wmDelCardCustom">
+          <input type="radio" name="wmDelScope" value="custom">
+          <div style="flex:1;">
+            <div style="font-weight:600;font-size:13px;">删除指定页水印</div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">支持页码范围或逗号分隔（如 1-2 或 2,3,4）</div>
+            <input type="text" class="ui-input" id="wmDelPages" placeholder="例如：1-2 或 2,3,4" style="height:28px;margin-top:8px;" disabled>
+          </div>
+        </label>
+      </div>
+      <div class="ui-modal-foot">
+        <button class="btn" id="wmDelCancel">取消</button>
+        <button class="btn danger" id="wmDelConfirm" style="border-color:#fecaca;background:#fef2f2;">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 添加 / 更新页眉页脚模态框 -->
+  <div class="ui-modal-mask" id="hfModal">
+    <div class="ui-modal wm-modal" role="dialog" aria-modal="true" style="width:720px;">
+      <div class="ui-modal-head">
+        <div class="wm-head-title">
+          <span class="wm-head-icon"><span class="icon icon-header-footer"></span></span>
+          <div>
+            <div class="wm-head-main" id="hfModalTitle">添加页眉页脚</div>
+            <div class="wm-head-sub">分别配置页眉/页脚左中右文字、统一字体属性与页边距（支持 {page}/{total}）</div>
+          </div>
+        </div>
+        <button class="btn ghost" id="hfClose" title="关闭" style="padding:2px 4px;height:24px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="ui-modal-body wm-body">
+        <div class="wm-layout">
+          <div class="wm-form">
+            <div class="wm-section">
+              <div class="wm-section-title">页眉内容（左 / 中 / 右）</div>
+              <div class="hf-grid-3">
+                <div>
+                  <span class="hf-col-label">页眉左侧</span>
+                  <input type="text" class="ui-input" id="hfHeaderLeft" placeholder="例如：机密文件" style="height:30px;font-size:12.5px;">
+                </div>
+                <div>
+                  <span class="hf-col-label">页眉居中</span>
+                  <input type="text" class="ui-input" id="hfHeaderCenter" placeholder="例如：OFD 标准文档" style="height:30px;font-size:12.5px;">
+                </div>
+                <div>
+                  <span class="hf-col-label">页眉右侧</span>
+                  <input type="text" class="ui-input" id="hfHeaderRight" placeholder="例如：2026年" style="height:30px;font-size:12.5px;">
+                </div>
+              </div>
+              <div class="wm-section-title" style="margin-top:4px;">页脚内容（左 / 中 / 右）</div>
+              <div class="hf-grid-3">
+                <div>
+                  <span class="hf-col-label">页脚左侧</span>
+                  <input type="text" class="ui-input" id="hfFooterLeft" placeholder="例如：内部资料" style="height:30px;font-size:12.5px;">
+                </div>
+                <div>
+                  <span class="hf-col-label">页脚居中</span>
+                  <input type="text" class="ui-input" id="hfFooterCenter" placeholder="例如：第 {page} 页" style="height:30px;font-size:12.5px;">
+                </div>
+                <div>
+                  <span class="hf-col-label">页脚右侧</span>
+                  <input type="text" class="ui-input" id="hfFooterRight" placeholder="例如：共 {total} 页" style="height:30px;font-size:12.5px;">
+                </div>
+              </div>
+            </div>
+
+            <div class="wm-section">
+              <div class="wm-section-title">字体属性</div>
+              <div class="wm-row">
+                <span class="wm-row-label">字体颜色</span>
+                <div class="wm-row-ctrl">
+                  <select id="hfFont" data-ui-select="font" title="页眉页脚字体">
+                    <option value="SimSun" selected>宋体 (SimSun)</option>
+                    <option value="SimHei">黑体 (SimHei)</option>
+                    <option value="KaiTi">楷体 (KaiTi)</option>
+                    <option value="FangSong">仿宋 (FangSong)</option>
+                    <option value="Microsoft YaHei">微软雅黑</option>
+                    <option value="Times New Roman">Times New Roman</option>
+                  </select>
+                  <div class="wm-color-dots" id="hfColorDots">
+                    <button type="button" class="wm-color-dot active" data-color="#475569" style="background:#475569;" title="深灰"></button>
+                    <button type="button" class="wm-color-dot" data-color="#0f172a" style="background:#0f172a;" title="纯黑"></button>
+                    <button type="button" class="wm-color-dot" data-color="#2563eb" style="background:#2563eb;" title="蓝色"></button>
+                    <button type="button" class="wm-color-dot" data-color="#dc2626" style="background:#dc2626;" title="红色"></button>
+                    <input type="color" id="hfColor" value="#475569" title="自定义颜色" style="width:22px;height:22px;border:1px solid var(--border);border-radius:50%;padding:1px;cursor:pointer;background:#fff;">
+                  </div>
+                </div>
+              </div>
+              <div class="wm-row">
+                <span class="wm-row-label">字号样式</span>
+                <div class="wm-row-ctrl">
+                  <select id="hfSize" data-ui-select="size" title="页眉页脚字号">
+                    <option value="2.5">六号</option>
+                    <option value="2.8">小五</option>
+                    <option value="3.2" selected>小五+</option>
+                    <option value="3.5">五号</option>
+                    <option value="4.2">小四</option>
+                    <option value="5.0">四号</option>
+                  </select>
+                  <div class="wm-style-group">
+                    <button type="button" class="wm-style-btn" id="hfBold" title="粗体"><span class="icon sm icon-bold"></span></button>
+                    <button type="button" class="wm-style-btn" id="hfUnderline" title="下划线"><span class="icon sm icon-underline"></span></button>
+                    <button type="button" class="wm-style-btn" id="hfItalic" title="斜体"><span class="icon sm icon-italic"></span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="wm-section">
+              <div class="wm-section-title">页边距（共同属性，单位 mm）与页面范围</div>
+              <div class="hf-margin-grid">
+                <label class="hf-num-wrap"><span>上</span><input type="number" id="hfMarginTop" value="12" min="2" max="60" step="1"></label>
+                <label class="hf-num-wrap"><span>下</span><input type="number" id="hfMarginBottom" value="12" min="2" max="60" step="1"></label>
+                <label class="hf-num-wrap"><span>左</span><input type="number" id="hfMarginLeft" value="20" min="2" max="60" step="1"></label>
+                <label class="hf-num-wrap"><span>右</span><input type="number" id="hfMarginRight" value="20" min="2" max="60" step="1"></label>
+              </div>
+              <div class="wm-row" style="align-items:flex-start;margin-top:4px;">
+                <div class="wm-field" style="flex:0 0 auto;">
+                  <label class="ui-field-label">应用于</label>
+                  <div class="wm-seg-group" id="hfScopeGroup">
+                    <button type="button" class="wm-seg-btn active" data-val="all">全部</button>
+                    <button type="button" class="wm-seg-btn" data-val="even">偶数页</button>
+                    <button type="button" class="wm-seg-btn" data-val="odd">奇数页</button>
+                    <button type="button" class="wm-seg-btn" data-val="custom">自定义</button>
+                  </div>
+                </div>
+                <div class="wm-field" style="flex:1;min-width:0;">
+                  <label class="ui-field-label">&nbsp;</label>
+                  <input type="text" class="ui-input" id="hfCustomPages" placeholder="如 1-2 或 3,4,6" style="height:28px;display:none;">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="wm-preview-wrap">
+            <div class="hf-preview-page" id="hfPreviewPage" style="padding:10px 14px;">
+              <div class="hf-preview-band" id="hfPreviewHeader">
+                <span class="hf-pv-l" id="hfPvHL"></span>
+                <span class="hf-pv-c" id="hfPvHC"></span>
+                <span class="hf-pv-r" id="hfPvHR"></span>
+              </div>
+              <div class="hf-preview-body-lines">
+                <i style="width:55%;height:6px;margin:0 auto 4px;"></i>
+                <i style="width:100%;"></i><i style="width:94%;"></i><i style="width:86%;"></i>
+                <i style="width:100%;"></i><i style="width:90%;"></i><i style="width:76%;"></i>
+                <i style="width:100%;"></i><i style="width:92%;"></i><i style="width:82%;"></i>
+              </div>
+              <div class="hf-preview-band" id="hfPreviewFooter">
+                <span class="hf-pv-l" id="hfPvFL"></span>
+                <span class="hf-pv-c" id="hfPvFC"></span>
+                <span class="hf-pv-r" id="hfPvFR"></span>
+              </div>
+            </div>
+            <span class="wm-preview-caption">A4 页眉页脚实时预览</span>
+          </div>
+        </div>
+      </div>
+      <div class="ui-modal-foot">
+        <button class="btn" id="hfCancel">取消</button>
+        <button class="btn primary" id="hfConfirm">确定添加</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除页眉页脚模态框 -->
+  <div class="ui-modal-mask" id="hfDelModal">
+    <div class="ui-modal" role="dialog" aria-modal="true" style="width:410px;">
+      <div class="ui-modal-head">
+        <span>删除页眉页脚</span>
+        <button class="btn ghost" id="hfDelClose" title="关闭" style="padding:2px 4px;height:22px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="ui-modal-body">
+        <label class="wm-radio-card active" id="hfDelCardAll">
+          <input type="radio" name="hfDelScope" value="all" checked>
+          <div>
+            <div style="font-weight:600;font-size:13px;">全部删除</div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">清除整篇文档所有页面上的页眉页脚</div>
+          </div>
+        </label>
+        <label class="wm-radio-card" id="hfDelCardCustom">
+          <input type="radio" name="hfDelScope" value="custom">
+          <div style="flex:1;">
+            <div style="font-weight:600;font-size:13px;">删除指定页页眉页脚</div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">支持页码范围或逗号分隔（如 1-2 或 2,3,4）</div>
+            <input type="text" class="ui-input" id="hfDelPages" placeholder="例如：1-2 或 2,3,4" style="height:28px;margin-top:8px;" disabled>
+          </div>
+        </label>
+      </div>
+      <div class="ui-modal-foot">
+        <button class="btn" id="hfDelCancel">取消</button>
+        <button class="btn danger" id="hfDelConfirm" style="border-color:#fecaca;background:#fef2f2;">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 添加 / 更新页码模态框 -->
+  <div class="ui-modal-mask" id="pnModal">
+    <div class="ui-modal wm-modal" role="dialog" aria-modal="true" style="width:700px;">
+      <div class="ui-modal-head">
+        <div class="wm-head-title">
+          <span class="wm-head-icon"><span class="icon icon-page-number"></span></span>
+          <div>
+            <div class="wm-head-main" id="pnModalTitle">添加页码</div>
+            <div class="wm-head-sub">设置页码格式、位置、起始编号、字体样式与页边距</div>
+          </div>
+        </div>
+        <button class="btn ghost" id="pnClose" title="关闭" style="padding:2px 4px;height:24px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="ui-modal-body wm-body">
+        <div class="wm-layout">
+          <div class="wm-form">
+            <div class="wm-section">
+              <div class="wm-section-title">格式与编号</div>
+              <div class="wm-row">
+                <div class="wm-field" style="flex:1.4;">
+                  <label class="ui-field-label">页码格式</label>
+                  <select id="pnFormat" data-ui-select="compact">
+                    <option value="page-n-of-total" selected>第 1 页 / 共 N 页</option>
+                    <option value="page-n">第 1 页</option>
+                    <option value="n-of-total">1 / N</option>
+                    <option value="1">1</option>
+                    <option value="dash-n">- 1 -</option>
+                  </select>
+                </div>
+                <div class="wm-field" style="flex:0.75;">
+                  <label class="ui-field-label">起始页码</label>
+                  <label class="hf-num-wrap" style="height:28px;"><input type="number" id="pnStartNum" value="1" min="1" max="9999" step="1"></label>
+                </div>
+                <div class="wm-field" style="flex:0 0 auto;align-self:flex-end;padding-bottom:4px;">
+                  <label class="hf-check-row"><input type="checkbox" id="pnSkipFirst"><span>首页不显示</span></label>
+                </div>
+              </div>
+              <div class="wm-row" style="margin-top:2px;">
+                <div class="wm-field" style="flex:0 0 auto;">
+                  <label class="ui-field-label">垂直位置</label>
+                  <div class="wm-seg-group" id="pnVPosGroup">
+                    <button type="button" class="wm-seg-btn" data-val="top">页眉（顶部）</button>
+                    <button type="button" class="wm-seg-btn active" data-val="bottom">页脚（底部）</button>
+                  </div>
+                </div>
+                <div class="wm-field" style="flex:0 0 auto;">
+                  <label class="ui-field-label">水平对齐</label>
+                  <div class="wm-seg-group" id="pnHAlignGroup">
+                    <button type="button" class="wm-seg-btn" data-val="left">左对齐</button>
+                    <button type="button" class="wm-seg-btn active" data-val="center">居中</button>
+                    <button type="button" class="wm-seg-btn" data-val="right">右对齐</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="wm-section">
+              <div class="wm-section-title">字体属性</div>
+              <div class="wm-row">
+                <span class="wm-row-label">字体颜色</span>
+                <div class="wm-row-ctrl">
+                  <select id="pnFont" data-ui-select="font" title="页码字体">
+                    <option value="SimSun" selected>宋体 (SimSun)</option>
+                    <option value="SimHei">黑体 (SimHei)</option>
+                    <option value="KaiTi">楷体 (KaiTi)</option>
+                    <option value="FangSong">仿宋 (FangSong)</option>
+                    <option value="Microsoft YaHei">微软雅黑</option>
+                    <option value="Times New Roman">Times New Roman</option>
+                  </select>
+                  <div class="wm-color-dots" id="pnColorDots">
+                    <button type="button" class="wm-color-dot active" data-color="#475569" style="background:#475569;" title="深灰"></button>
+                    <button type="button" class="wm-color-dot" data-color="#0f172a" style="background:#0f172a;" title="纯黑"></button>
+                    <button type="button" class="wm-color-dot" data-color="#2563eb" style="background:#2563eb;" title="蓝色"></button>
+                    <button type="button" class="wm-color-dot" data-color="#dc2626" style="background:#dc2626;" title="红色"></button>
+                    <input type="color" id="pnColor" value="#475569" title="自定义颜色" style="width:22px;height:22px;border:1px solid var(--border);border-radius:50%;padding:1px;cursor:pointer;background:#fff;">
+                  </div>
+                </div>
+              </div>
+              <div class="wm-row">
+                <span class="wm-row-label">字号样式</span>
+                <div class="wm-row-ctrl">
+                  <select id="pnSize" data-ui-select="size" title="页码字号">
+                    <option value="2.5">六号</option>
+                    <option value="2.8">小五</option>
+                    <option value="3.2" selected>小五+</option>
+                    <option value="3.5">五号</option>
+                    <option value="4.2">小四</option>
+                    <option value="5.0">四号</option>
+                  </select>
+                  <div class="wm-style-group">
+                    <button type="button" class="wm-style-btn" id="pnBold" title="粗体"><span class="icon sm icon-bold"></span></button>
+                    <button type="button" class="wm-style-btn" id="pnUnderline" title="下划线"><span class="icon sm icon-underline"></span></button>
+                    <button type="button" class="wm-style-btn" id="pnItalic" title="斜体"><span class="icon sm icon-italic"></span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="wm-section">
+              <div class="wm-section-title">页边距（单位 mm）与页面范围</div>
+              <div class="hf-margin-grid">
+                <label class="hf-num-wrap"><span>上</span><input type="number" id="pnMarginTop" value="12" min="2" max="60" step="1"></label>
+                <label class="hf-num-wrap"><span>下</span><input type="number" id="pnMarginBottom" value="12" min="2" max="60" step="1"></label>
+                <label class="hf-num-wrap"><span>左</span><input type="number" id="pnMarginLeft" value="20" min="2" max="60" step="1"></label>
+                <label class="hf-num-wrap"><span>右</span><input type="number" id="pnMarginRight" value="20" min="2" max="60" step="1"></label>
+              </div>
+              <div class="wm-row" style="align-items:flex-start;margin-top:4px;">
+                <div class="wm-field" style="flex:0 0 auto;">
+                  <label class="ui-field-label">应用于</label>
+                  <div class="wm-seg-group" id="pnScopeGroup">
+                    <button type="button" class="wm-seg-btn active" data-val="all">全部</button>
+                    <button type="button" class="wm-seg-btn" data-val="even">偶数页</button>
+                    <button type="button" class="wm-seg-btn" data-val="odd">奇数页</button>
+                    <button type="button" class="wm-seg-btn" data-val="custom">自定义</button>
+                  </div>
+                </div>
+                <div class="wm-field" style="flex:1;min-width:0;">
+                  <label class="ui-field-label">&nbsp;</label>
+                  <input type="text" class="ui-input" id="pnCustomPages" placeholder="如 1-2 或 3,4,6" style="height:28px;display:none;">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="wm-preview-wrap">
+            <div class="hf-preview-page" id="pnPreviewPage" style="padding:10px 14px;">
+              <div class="hf-preview-band" id="pnPreviewTop"><span id="pnPvTopText" style="grid-column:1 / -1;"></span></div>
+              <div class="hf-preview-body-lines">
+                <i style="width:55%;height:6px;margin:0 auto 4px;"></i>
+                <i style="width:100%;"></i><i style="width:94%;"></i><i style="width:86%;"></i>
+                <i style="width:100%;"></i><i style="width:90%;"></i><i style="width:76%;"></i>
+                <i style="width:100%;"></i><i style="width:92%;"></i><i style="width:82%;"></i>
+              </div>
+              <div class="hf-preview-band" id="pnPreviewBottom"><span id="pnPvBottomText" style="grid-column:1 / -1;"></span></div>
+            </div>
+            <span class="wm-preview-caption">A4 页码实时预览</span>
+          </div>
+        </div>
+      </div>
+      <div class="ui-modal-foot">
+        <button class="btn" id="pnCancel">取消</button>
+        <button class="btn primary" id="pnConfirm">确定添加</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除页码模态框 -->
+  <div class="ui-modal-mask" id="pnDelModal">
+    <div class="ui-modal" role="dialog" aria-modal="true" style="width:410px;">
+      <div class="ui-modal-head">
+        <span>删除文档页码</span>
+        <button class="btn ghost" id="pnDelClose" title="关闭" style="padding:2px 4px;height:22px;"><span class="icon sm icon-close"></span></button>
+      </div>
+      <div class="ui-modal-body">
+        <label class="wm-radio-card active" id="pnDelCardAll">
+          <input type="radio" name="pnDelScope" value="all" checked>
+          <div>
+            <div style="font-weight:600;font-size:13px;">全部删除</div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">清除整篇文档所有页面上的页码</div>
+          </div>
+        </label>
+        <label class="wm-radio-card" id="pnDelCardCustom">
+          <input type="radio" name="pnDelScope" value="custom">
+          <div style="flex:1;">
+            <div style="font-weight:600;font-size:13px;">删除指定页页码</div>
+            <div style="font-size:11.5px;color:#64748b;margin-top:2px;">支持页码范围或逗号分隔（如 1-2 或 2,3,4）</div>
+            <input type="text" class="ui-input" id="pnDelPages" placeholder="例如：1-2 或 2,3,4" style="height:28px;margin-top:8px;" disabled>
+          </div>
+        </label>
+      </div>
+      <div class="ui-modal-foot">
+        <button class="btn" id="pnDelCancel">取消</button>
+        <button class="btn danger" id="pnDelConfirm" style="border-color:#fecaca;background:#fef2f2;">确认删除</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="printContainer" class="print-container"></div>
+<script src="../build/ofd/ofd.min.js"></script>
+<script src="../build/ofd2pdf/ofd2pdf.min.js"></script>
+<script src="../build/pdf2ofd/pdf2ofd.min.js"></script>
+<script src="../build/editor/ofd-editor.js"></script>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>

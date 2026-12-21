@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OFD 在线编辑器 — ofd-core</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --panel: #ffffff;
+    --border: #e2e8f0;
+    --border-soft: #eef2f6;
+    --text: #1e293b;
+    --muted: #64748b;
+    --primary: #2563eb;
+    --primary-bg: #eff6ff;
+    --danger: #dc2626;
+    --ok: #16a34a;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    background: var(--bg); color: var(--text); font-size: 13px;
+  }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+
+  /* 第一行：顶部标题与选项卡栏 */
+  .titlebar {
+    height: 46px; background: var(--panel); border-bottom: 1px solid var(--border-soft);
+    padding: 0 16px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-shrink: 0;
+  }
+  .brand-area { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .logo-badge {
+    width: 24px; height: 24px; border-radius: 6px;
+    background: linear-gradient(135deg, #2563eb, #1d4ed8);
+    color: #fff; font-weight: 700; font-size: 12px;
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .brand-name { font-weight: 600; font-size: 14px; color: var(--text); white-space: nowrap; }
+  .brand-sub { color: var(--muted); font-size: 11px; font-weight: 500; margin-left: 2px; }
+  .doc-title-select {
+    border: 1px solid transparent; background: transparent; color: #334155;
+    font-size: 13px; font-weight: 500; padding: 4px 8px; border-radius: 6px;
+    cursor: pointer; max-width: 230px; overflow: hidden; text-overflow: ellipsis;
+  }
+  .doc-title-select:hover { background: #f1f5f9; }
+
+  .tabs { display: flex; align-items: center; gap: 4px; height: 100%; }
+  .tab {
+    position: relative; height: 100%; border: none; background: transparent;
+    color: #475569; font-size: 13.5px; font-weight: 500; padding: 0 14px;
+    cursor: pointer; transition: color 0.12s;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--primary); font-weight: 600; }
+  .tab.active::after {
+    content: ""; position: absolute; left: 10px; right: 10px; bottom: 0;
+    height: 2px; background: var(--primary); border-radius: 2px 2px 0 0;
+  }
+
+  .header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+  /* 通用按钮 */
+  .btn {
+    border: 1px solid var(--border); background: #fff; color: var(--text);
+    border-radius: 6px; padding: 5px 10px; height: 28px; font-size: 12.5px;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    gap: 5px; white-space: nowrap; transition: all 0.12s;
+  }
+  .btn:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .btn.primary:hover:not(:disabled) { background: #1d4ed8; }
+  .btn.warn { background: #f59e0b; color: #fff; border-color: #d97706; }
+  .btn.warn:hover:not(:disabled) { background: #d97706; }
+  .btn.ghost { border-color: transparent; background: transparent; padding: 4px 7px; }
+  .btn.ghost:hover:not(:disabled) { background: #f1f5f9; }
+  .btn.active { background: var(--primary-bg); border-color: #bfdbfe; color: var(--primary); }
+  .btn.danger { color: var(--danger); }
+
+  /* 第二行：动态 Ribbon 工具栏 */
+  .ribbon {
+    height: 44px; background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 0 18px; display: flex; align-items: center; justify-content: center;
+    gap: 4px; flex-shrink: 0; overflow-x: auto;
+  }
+  .ribbon-group { display: none; align-items: center; gap: 4px; }
+  .ribbon-group.active { display: flex; }
+  .sep { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
+  .ribbon select {
+    border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px;
+    height: 28px; font-size: 12.5px; background: #fff; color: var(--text); cursor: pointer;
+  }
+  .ribbon input[type="color"] {
+    width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 5px;
+    padding: 1px; cursor: pointer; background: #fff;
+  }
+
+  /* 签章安全提示横幅 */
+  .sig-banner {
+    display: none; background: #fffbeb; border-bottom: 1px solid #f59e0b; color: #92400e;
+    padding: 7px 18px; font-size: 12.5px; align-items: center; justify-content: space-between;
+    gap: 12px; flex-shrink: 0;
+  }
+  .sig-banner.show { display: flex; }
+
+  /* 中央主体 */
+  .main { flex: 1; display: flex; min-height: 0; position: relative; }
+  .left-rail {
+    width: 42px; background: var(--panel); border-right: 1px solid var(--border-soft);
+    display: flex; flex-direction: column; align-items: center; padding-top: 10px;
+    gap: 8px; flex-shrink: 0;
+  }
+  .rail-btn {
+    width: 30px; height: 30px; border: none; background: transparent; color: #64748b;
+    border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center;
+    justify-content: center; font-size: 15px;
+  }
+  .rail-btn:hover, .rail-btn.active { background: var(--primary-bg); color: var(--primary); }
+
+  .side-drawer {
+    width: 244px; background: var(--panel); border-right: 1px solid var(--border);
+    display: none; flex-direction: column; flex-shrink: 0;
+  }
+  .side-drawer.open { display: flex; }
+  .drawer-head {
+    padding: 10px 12px; font-weight: 600; font-size: 12.5px;
+    border-bottom: 1px solid var(--border-soft); display: flex; align-items: center; justify-content: space-between;
+  }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 8px 10px; }
+  .page-nav-item {
+    padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 12.5px;
+    color: #334155; display: flex; align-items: center; justify-content: space-between; margin-bottom: 3px;
+  }
+  .page-nav-item:hover { background: #f1f5f9; }
+  .page-nav-item.active { background: var(--primary-bg); color: var(--primary); font-weight: 600; }
+
+  .annot-search-wrap { padding: 2px 0 8px; }
+  .annot-search {
+    width: 100%; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px;
+    font-size: 12px; color: var(--text); background: #f8fafc; outline: none;
+  }
+  .annot-search:focus { border-color: var(--primary); background: #fff; }
+  .annot-filters { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 0 9px; margin-bottom: 8px; border-bottom: 1px solid var(--border-soft); }
+  .filter-chip {
+    border: 1px solid var(--border); background: #fff; color: #475569;
+    font-size: 11px; padding: 3px 8px; border-radius: 999px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px; transition: all 0.12s;
+  }
+  .filter-chip:hover { border-color: #93c5fd; color: var(--primary); }
+  .filter-chip.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .filter-chip .chip-cnt { font-size: 10px; opacity: 0.78; }
+  .annot-card {
+    position: relative; border: 1px solid var(--border-soft);
+    border-radius: 7px; padding: 8px 10px; margin-bottom: 8px; background: #fff;
+    cursor: pointer; transition: border-color 0.14s, box-shadow 0.14s, background 0.14s;
+  }
+  .annot-card:hover { border-color: #bfdbfe; box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08); background: #fafcff; }
+  .annot-card.active { border-color: #93c5fd; background: #eff6ff; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12); }
+  .annot-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+  .annot-badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 4px; border: 1px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .annot-head-right { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .annot-page-tag { font-size: 10.5px; color: #64748b; background: #f1f5f9; padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+  .annot-remark { font-size: 12px; color: #1e293b; line-height: 1.45; margin-bottom: 5px; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .annot-meta { font-size: 11px; color: #94a3b8; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .annot-del { border: none; background: transparent; color: #94a3b8; cursor: pointer; width: 20px; height: 20px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; opacity: 0.65; }
+  .annot-card:hover .annot-del { opacity: 1; }
+  .annot-del:hover { background: #fee2e2; color: #dc2626; }
+
+  .canvas-col { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .ruler-bar {
+    height: 22px; background: #f8fafc; border-bottom: 1px solid var(--border);
+    position: relative; flex-shrink: 0; overflow: hidden;
+  }
+  .ruler-bar.hidden { display: none; }
+  .ruler-track { position: absolute; top: 0; bottom: 0; left: 0; background: #ffffff; border-left: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; }
+  .ruler-ticks { position: absolute; inset: 0; display: flex; }
+  .ruler-cm {
+    flex: 1; height: 100%; position: relative;
+    font-size: 9.5px; color: #94a3b8; display: flex; align-items: flex-start; justify-content: center; padding-top: 2px;
+  }
+  .ruler-cm::before {
+    content: ""; position: absolute; left: 50%; bottom: 0; width: 1px; height: 4px; background: #e2e8f0;
+  }
+  .ruler-cm::after {
+    content: ""; position: absolute; right: 0; bottom: 0; width: 1px; height: 7px; background: #cbd5e1;
+  }
+  .scroll-area { flex: 1; overflow: auto; position: relative; }
+
+  /* 底部状态栏 */
+  .statusbar {
+    height: 28px; background: var(--panel); border-top: 1px solid var(--border);
+    padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; color: var(--muted); flex-shrink: 0;
+  }
+  .status-left, .status-right { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .status-msg { color: #475569; max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status-msg.ok { color: var(--ok); }
+  .status-msg.warn { color: #b45309; }
+  .status-msg.err { color: var(--danger); }
+  .zoom-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+  .zoom-btn {
+    width: 20px; height: 20px; border: none; background: transparent; color: #475569;
+    border-radius: 4px; cursor: pointer; font-size: 13px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .zoom-btn:hover { background: #f1f5f9; color: var(--text); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 第一行：标题与 4 大选项卡 -->
+  <div class="titlebar">
+    <div class="brand-area">
+      <span class="logo-badge">O</span>
+      <span class="brand-name">ofd-core<span class="brand-sub">OFD</span></span>
+      <select id="sampleSelect" class="doc-title-select" title="切换内置样例">
+        <option value="ofdFile/6.2.001 正常文件结构.ofd">国标标准文档（2页·无签章）</option>
+        <option value="ofdFile/6.3.001 包含图像.ofd">含图像文档（无签章）</option>
+        <option value="ofdFile/6.4.001 矢量图形.ofd">矢量图形文档（无签章）</option>
+        <option value="ofdFile/1.ofd">1.ofd（含4签章·只读锁定）</option>
+        <option value="ofdFile/dzfp_25372000000180904281.ofd">电子发票（含签章·只读锁定）</option>
+      </select>
+      <button class="btn ghost" id="btnOpenLocal" title="打开本地 OFD 文件">打开本地</button>
+      <input type="file" id="fileInput" accept=".ofd" style="display:none">
+      <input type="file" id="imgInput" accept="image/png,image/jpeg" style="display:none">
+    </div>
+
+    <div class="tabs" id="ribbonTabs">
+      <button class="tab active" data-tab="edit">编辑</button>
+      <button class="tab" data-tab="annotate">批注</button>
+      <button class="tab" data-tab="page">页面</button>
+      <button class="tab" data-tab="view">视图</button>
+    </div>
+
+    <div class="header-actions">
+      <button class="btn" id="btnToggleReadOnly">进入只读</button>
+      <button class="btn primary" id="btnExport" disabled>↓ 下载 OFD</button>
+    </div>
+  </div>
+
+  <!-- 第二行：Ribbon 工具栏 -->
+  <div class="ribbon">
+    <!-- 编辑 Tab -->
+    <div class="ribbon-group active" data-group="edit">
+      <button class="btn ghost" id="btnUndo" disabled title="撤销 (Ctrl+Z)">↶</button>
+      <button class="btn ghost" id="btnRedo" disabled title="重做 (Ctrl+Y)">↷</button>
+      <span class="sep"></span>
+      <select id="fontSelect" title="字体">
+        <option value="SimSun">宋体 (SimSun)</option>
+        <option value="SimHei">黑体 (SimHei)</option>
+        <option value="KaiTi">楷体 (KaiTi)</option>
+        <option value="FangSong">仿宋 (FangSong)</option>
+        <option value="Microsoft YaHei">微软雅黑</option>
+        <option value="Times New Roman">Times New Roman</option>
+      </select>
+      <select id="sizeSelect" title="字号">
+        <option value="2.8">小五</option>
+        <option value="3.5">五号</option>
+        <option value="4.2" selected>小四</option>
+        <option value="5.0">四号</option>
+        <option value="5.6">小三</option>
+        <option value="7.0">二号</option>
+        <option value="9.0">一号</option>
+      </select>
+      <button class="btn ghost" id="btnSizeUp" title="增大字号">A⁺</button>
+      <button class="btn ghost" id="btnSizeDown" title="减小字号">A⁻</button>
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnBold" title="加粗"><b>B</b></button>
+      <button class="btn ghost" id="btnItalic" title="斜体"><i>I</i></button>
+      <input type="color" id="colorInput" value="#000000" title="文字颜色">
+      <button class="btn ghost" id="btnAlignLeft" title="左对齐"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="2" y1="3.5" x2="14" y2="3.5"/><line x1="2" y1="6.5" x2="10" y2="6.5"/><line x1="2" y1="9.5" x2="14" y2="9.5"/><line x1="2" y1="12.5" x2="9" y2="12.5"/></svg></button>
+      <button class="btn ghost" id="btnAlignCenter" title="居中对齐"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="2" y1="3.5" x2="14" y2="3.5"/><line x1="4" y1="6.5" x2="12" y2="6.5"/><line x1="2" y1="9.5" x2="14" y2="9.5"/><line x1="4.5" y1="12.5" x2="11.5" y2="12.5"/></svg></button>
+      <button class="btn ghost" id="btnAlignRight" title="右对齐"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="2" y1="3.5" x2="14" y2="3.5"/><line x1="6" y1="6.5" x2="14" y2="6.5"/><line x1="2" y1="9.5" x2="14" y2="9.5"/><line x1="7" y1="12.5" x2="14" y2="12.5"/></svg></button>
+      <span title="行间距" style="display:inline-flex;align-items:center;gap:3px;color:#475569;margin-left:2px;">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 3v10M2 4.5L3.5 3 5 4.5M2 11.5L3.5 13 5 11.5"/><line x1="7.5" y1="4" x2="14" y2="4"/><line x1="7.5" y1="8" x2="14" y2="8"/><line x1="7.5" y1="12" x2="14" y2="12"/></svg>
+        <select id="lineHeightSelect" title="段落行间距">
+          <option value="1.0">1.0</option>
+          <option value="1.15">1.15</option>
+          <option value="1.3">1.3</option>
+          <option value="1.5" selected>1.5</option>
+          <option value="1.75">1.75</option>
+          <option value="2.0">2.0</option>
+          <option value="2.5">2.5</option>
+          <option value="3.0">3.0</option>
+        </select>
+      </span>
+      <span class="sep"></span>
+      <button class="btn" id="btnAddText" disabled title="点击后再点页面任意位置放置文本框">T 文本框</button>
+      <button class="btn" id="btnAddImg" disabled title="插入本地 PNG/JPEG 图片">🖼 图片</button>
+      <button class="btn ghost danger" id="btnDeleteObj" disabled title="删除选中对象 (Delete)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11"/><path d="M6 4V2.6c0-.3.3-.6.6-.6h2.8c.3 0 .6.3.6.6V4"/><path d="M4 4l.7 9.2c.1.5.5.8 1 .8h4.6c.5 0 .9-.3 1-.8L12 4"/><line x1="6.5" y1="7" x2="6.5" y2="11.5"/><line x1="9.5" y1="7" x2="9.5" y2="11.5"/></svg></button>
+    </div>
+
+    <!-- 批注 Tab -->
+    <div class="ribbon-group" data-group="annotate">
+      <button class="btn active" id="toolSelect" title="划选页面任意文字弹出批注快捷条">I 划词批注</button>
+      <span class="sep"></span>
+      <button class="btn" id="toolHighlight" title="划选文字直接添加高亮批注（BlendMode=Darken）">🖍 高亮</button>
+      <button class="btn" id="toolUnderline" title="划选文字直接添加下划线批注">U̲ 下划线</button>
+      <button class="btn" id="toolStrikeout" title="划选文字直接添加删除线批注">S̶ 删除线</button>
+      <span class="sep"></span>
+      <button class="btn" id="toolPen" title="在页面自由手写/圈画批注">✎ 自由画笔</button>
+      <button class="btn" id="toolRectAnnot" title="在页面拖拽添加矩形框批注">▢ 矩形批注</button>
+      <button class="btn" id="toolNote" title="点击页面添加文字便签批注">🗒 便签</button>
+      <input type="color" id="annotColorInput" value="#ffdd00" title="批注颜色">
+      <span class="sep"></span>
+      <button class="btn" id="btnAddWatermark" title="添加斜向文字水印批注">水 水印</button>
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnOpenAnnotPanel">💬 批注列表 (<span id="annotCountBadge">0</span>)</button>
+    </div>
+
+    <!-- 页面 Tab -->
+    <div class="ribbon-group" data-group="page">
+      <button class="btn" id="btnAddPage" disabled>＋ 当前页后新增空白页</button>
+      <button class="btn" id="btnPageUp" disabled>↑ 当前页前移</button>
+      <button class="btn" id="btnPageDown" disabled>↓ 当前页后移</button>
+      <button class="btn danger" id="btnDelPage" disabled>删除当前页</button>
+      <span class="sep"></span>
+      <button class="btn ghost" id="btnPrevPage" disabled>上一页</button>
+      <button class="btn ghost" id="btnNextPage" disabled>下一页</button>
+    </div>
+
+    <!-- 视图 Tab -->
+    <div class="ribbon-group" data-group="view">
+      <button class="btn active" id="btnToggleNav">页面导航栏</button>
+      <button class="btn active" id="btnToggleRuler">水平标尺</button>
+      <button class="btn active" id="btnToggleMargins">显示线框</button>
+      <span class="sep"></span>
+      <a class="btn ghost" href="example-intro.html" style="text-decoration:none;">工具链介绍</a>
+      <a class="btn ghost" href="../web/viewer.html" style="text-decoration:none;">OFD 预览器</a>
+    </div>
+  </div>
+
+  <!-- 签章安全提示与一键剥离横幅 -->
+  <div class="sig-banner" id="sigBanner">
+    <span id="sigBannerText">检测到文档包含数字签章，当前为只读保护模式。</span>
+    <button class="btn warn" id="btnStripSig">剥离签章并解锁编辑（另存为未签章副本）</button>
+  </div>
+
+  <!-- 主工作区 -->
+  <div class="main">
+    <div class="left-rail">
+      <button class="rail-btn" id="railNavBtn" title="页面导航">☰</button>
+      <button class="rail-btn" id="railAnnotBtn" title="批注列表（按国标归类）">💬</button>
+      <button class="rail-btn" id="railInfoBtn" title="文档信息">ⓘ</button>
+    </div>
+
+    <div class="side-drawer" id="sideDrawer">
+      <div class="drawer-head">
+        <span id="drawerTitle">页面导航</span>
+        <button class="btn ghost" id="btnCloseDrawer" style="padding:1px 5px;">✕</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </div>
+
+    <div class="canvas-col">
+      <div class="ruler-bar" id="rulerBar">
+        <div class="ruler-track" id="rulerTrack" style="width:794px;">
+          <div class="ruler-ticks" id="rulerTicks"></div>
+        </div>
+      </div>
+      <div class="scroll-area" id="scrollArea">
+        <div id="editorMount"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部状态栏 -->
+  <div class="statusbar">
+    <div class="status-left">
+      <span id="statPages">0 页</span>
+      <span id="statChars">0 字</span>
+      <span id="statSave">未修改</span>
+      <span id="statFormat">OFD</span>
+      <span id="statusMsg" class="status-msg">正在加载文档…</span>
+    </div>
+    <div class="status-right">
+      <span id="statMode">编辑模式 · 单击任意文字原地修改</span>
+      <div class="zoom-ctrl">
+        <button class="zoom-btn" id="btnZoomOut" title="缩小">−</button>
+        <span id="zoomLabel">100%</span>
+        <button class="zoom-btn" id="btnZoomIn" title="放大">＋</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="../build/ofd/ofd.min.js"></script>
+<script src="../build/editor/ofd-editor.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let currentFileName = '6.2.001 正常文件结构.ofd';
+  let curSelState = { mode: 'none' };
+  let curState = {};
+  let drawerMode = 'annot';
+  let annotFilter = 'all';
+  let annotSearch = '';
+  let activeAnnotKey = '';
+
+  (function buildRuler() {
+    const ticks = $('rulerTicks');
+    for (let cm = 1; cm <= 21; cm++) {
+      const d = document.createElement('div');
+      d.className = 'ruler-cm';
+      d.textContent = String(cm);
+      ticks.appendChild(d);
+    }
+  })();
+
+  function syncRulerPosition() {
+    const bar = $('rulerBar');
+    const track = $('rulerTrack');
+    if (!bar || !track || bar.classList.contains('hidden')) return;
+    const stage = $('editorMount').querySelector('.ofd-editor-page-stage');
+    if (!stage) return;
+    const barRect = bar.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    track.style.left = (stageRect.left - barRect.left) + 'px';
+    track.style.width = stageRect.width + 'px';
+  }
+
+  function setStatus(msg, level = 'info') {
+    const el = $('statusMsg');
+    el.textContent = msg;
+    el.className = 'status-msg' + (level === 'ok' ? ' ok' : level === 'warn' ? ' warn' : level === 'err' ? ' err' : '');
+  }
+
+  function renderDrawer() {
+    const drawer = $('sideDrawer');
+    const body = $('drawerBody');
+    $('railNavBtn').classList.toggle('active', drawerMode === 'nav');
+    $('railAnnotBtn').classList.toggle('active', drawerMode === 'annot');
+    $('railInfoBtn').classList.toggle('active', drawerMode === 'info');
+    $('btnToggleNav').classList.toggle('active', drawerMode === 'nav');
+    if (!drawerMode) {
+      drawer.classList.remove('open');
+      requestAnimationFrame(syncRulerPosition);
+      return;
+    }
+    drawer.classList.add('open');
+    requestAnimationFrame(syncRulerPosition);
+    body.innerHTML = '';
+
+    if (drawerMode === 'nav') {
+      $('drawerTitle').textContent = '页面导航';
+      const count = curState.pageCount || 0;
+      for (let i = 0; i < count; i++) {
+        const item = document.createElement('div');
+        item.className = 'page-nav-item' + (i === curState.pageIndex ? ' active' : '');
+        item.innerHTML = `<span>第 ${i + 1} 页</span><span style="font-size:11px;opacity:0.7;">A4</span>`;
+        item.addEventListener('click', () => editor.goToPage(i));
+        body.appendChild(item);
+      }
+    } else if (drawerMode === 'annot') {
+      const allAnnots = editor.getAnnotations ? editor.getAnnotations() : [];
+      $('drawerTitle').textContent = `批注列表（${allAnnots.length}）`;
+
+      const searchWrap = document.createElement('div');
+      searchWrap.className = 'annot-search-wrap';
+      const searchInp = document.createElement('input');
+      searchInp.className = 'annot-search';
+      searchInp.type = 'search';
+      searchInp.placeholder = '搜索批注内容、类型或创建人…';
+      searchInp.value = annotSearch;
+      searchInp.addEventListener('input', (e) => {
+        annotSearch = e.target.value;
+        renderDrawer();
+        const cur = body.querySelector('.annot-search');
+        if (cur) { cur.focus(); cur.setSelectionRange(cur.value.length, cur.value.length); }
+      });
+      searchWrap.appendChild(searchInp);
+      body.appendChild(searchWrap);
+
+      const filtersWrap = document.createElement('div');
+      filtersWrap.className = 'annot-filters';
+      const rawCats = OFDEditor.ANNOT_CATEGORIES || [];
+      const hasAll = rawCats.some((c) => c.key === 'all');
+      const cats = hasAll ? rawCats : [{ key: 'all', label: '全部' }, ...rawCats];
+      for (const cat of cats) {
+        const cnt = cat.key === 'all' ? allAnnots.length : allAnnots.filter((a) => a.category === cat.key).length;
+        if (cat.key !== 'all' && cnt === 0) continue;
+        const chip = document.createElement('button');
+        chip.className = 'filter-chip' + (annotFilter === cat.key ? ' active' : '');
+        chip.innerHTML = `<span>${cat.label}</span><span class="chip-cnt">${cnt}</span>`;
+        chip.addEventListener('click', () => { annotFilter = cat.key; renderDrawer(); });
+        filtersWrap.appendChild(chip);
+      }
+      body.appendChild(filtersWrap);
+
+      const q = annotSearch.trim().toLowerCase();
+      const visible = allAnnots.filter((a) => {
+        if (annotFilter !== 'all' && a.category !== annotFilter) return false;
+        if (!q) return true;
+        const hay = `${a.categoryLabel || ''} ${a.subtypeLabel || ''} ${a.remark || ''} ${a.creator || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+
+      const listWrap = document.createElement('div');
+      if (!visible.length) {
+        listWrap.innerHTML = `<div style="padding:26px 10px;text-align:center;color:#94a3b8;font-size:12px;line-height:1.7;">${q ? '未找到匹配的批注' : '暂无批注，可在顶部「批注」选项卡中添加。'}</div>`;
+      } else {
+        const trashSvg = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11"/><path d="M6 4V2.6c0-.3.3-.6.6-.6h2.8c.3 0 .6.3.6.6V4"/><path d="M4 4l.7 9.2c.1.5.5.8 1 .8h4.6c.5 0 .9-.3 1-.8L12 4"/></svg>';
+        for (const a of visible) {
+          const key = `${a.pageIndex}:${a.id}`;
+          const card = document.createElement('div');
+          card.className = 'annot-card' + (activeAnnotKey === key ? ' active' : '');
+          const st = a.badgeStyle || { bg: '#eff6ff', border: '#93c5fd', text: '#1d4ed8' };
+          const shortDate = (a.lastModDate || '').replace(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2}).*$/, '$1 $2');
+          card.innerHTML =
+            `<div class="annot-card-head">` +
+              `<span class="annot-badge" style="background:${st.bg};border-color:${st.border};color:${st.text};">${a.subtypeLabel || a.categoryLabel}</span>` +
+              `<span class="annot-head-right">` +
+                `<span class="annot-page-tag">第 ${a.pageIndex + 1} 页</span>` +
+                `<button class="annot-del" title="删除此批注">${trashSvg}</button>` +
+              `</span>` +
+            `</div>` +
+            (a.remark ? `<div class="annot-remark">${a.remark}</div>` : '') +
+            `<div class="annot-meta">` +
+              `<span>${a.creator || a.categoryLabel}</span>` +
+              `<span>${shortDate || '标准批注'}</span>` +
+            `</div>`;
+          card.addEventListener('click', (ev) => {
+            if (ev.target.closest('.annot-del')) return;
+            activeAnnotKey = key;
+            listWrap.querySelectorAll('.annot-card').forEach((c) => c.classList.toggle('active', c === card));
+            editor.focusAnnotation(a.pageIndex, a.boundary, a.rects);
+          });
+          card.querySelector('.annot-del').addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            editor.deleteAnnotation(a.pageIndex, a.id, a.annotPath);
+          });
+          listWrap.appendChild(card);
+        }
+      }
+      body.appendChild(listWrap);
+    } else if (drawerMode === 'info') {
+      $('drawerTitle').textContent = '文档信息';
+      const info = editor.ofd ? OFD.getDocumentInfo(editor.ofd) : {};
+      body.innerHTML = `
+        <div style="font-size:12px;line-height:1.9;color:#475569;padding:4px;">
+          <div><b>文件名：</b>${currentFileName}</div>
+          <div><b>总页数：</b>${curState.pageCount || 0} 页</div>
+          <div><b>已统计字数：</b>${curState.totalChars || 0} 字</div>
+          <div><b>签章状态：</b>${curState.lockedBySignature ? `含 ${curState.signatureCount} 个签章（锁定）` : curState.signaturesStripped ? '已剥离签章（未签章副本）' : '无签章'}</div>
+          <div><b>作者：</b>${info.author || '—'}</div>
+          <div><b>标题：</b>${info.title || '—'}</div>
+          <div><b>创建工具：</b>${info.creator || '—'}</div>
+        </div>`;
+    }
+  }
+
+  const editor = OFDEditor.create($('editorMount'), {
+    width: 794,
+    paragraphMode: true,
+    showMargins: true,
+    showCornerMarks: false,
+    onNotice(msg, level) { setStatus(msg, level); },
+    onStateChange(st) {
+      curState = st;
+      const docMutable = st.loaded && !st.lockedBySignature && !st.readOnly;
+      const canEditBody = docMutable && st.mode === 'edit';
+      const canAnnotate = docMutable && st.mode === 'annotate';
+
+      $('btnExport').disabled = !st.loaded;
+      $('btnUndo').disabled = !st.canUndo;
+      $('btnRedo').disabled = !st.canRedo;
+      $('btnAddText').disabled = !canEditBody;
+      $('btnAddText').classList.toggle('active', canEditBody && Boolean(st.placingTextBox));
+      $('btnAddImg').disabled = !canEditBody;
+      $('btnAddPage').disabled = !docMutable;
+      $('btnDelPage').disabled = !docMutable || st.pageCount <= 1;
+      $('btnPageUp').disabled = !docMutable || st.pageIndex <= 0;
+      $('btnPageDown').disabled = !docMutable || st.pageIndex >= st.pageCount - 1;
+      $('btnPrevPage').disabled = !st.loaded || st.pageIndex <= 0;
+      $('btnNextPage').disabled = !st.loaded || st.pageIndex >= st.pageCount - 1;
+
+      $('annotCountBadge').textContent = String(st.annotCount || 0);
+      const toolMap = {
+        select: 'toolSelect', highlight: 'toolHighlight', underline: 'toolUnderline',
+        strikeout: 'toolStrikeout', pen: 'toolPen', rectangle: 'toolRectAnnot', note: 'toolNote',
+      };
+      for (const [k, btnId] of Object.entries(toolMap)) {
+        const b = $(btnId);
+        if (!b) continue;
+        b.disabled = !canAnnotate;
+        b.classList.toggle('active', canAnnotate && (st.activeTool || 'select') === k);
+      }
+      $('btnAddWatermark').disabled = !canAnnotate;
+
+      $('btnToggleReadOnly').textContent = st.readOnly ? '进入编辑' : '进入只读';
+      $('btnToggleReadOnly').classList.toggle('active', st.readOnly);
+      $('btnToggleMargins').classList.toggle('active', st.showMargins);
+
+      $('statPages').textContent = st.loaded ? `第 ${st.pageIndex + 1} / ${st.pageCount} 页` : '0 页';
+      $('statChars').textContent = `${st.totalChars || 0} 字`;
+      $('statSave').textContent = st.dirty ? '未保存' : '未修改';
+      $('statFormat').textContent = st.signaturesStripped ? 'OFD（未签章副本）' : 'OFD';
+      $('statMode').textContent = st.lockedBySignature
+        ? '签章保护只读'
+        : st.readOnly
+          ? '只读浏览'
+          : st.mode === 'annotate'
+            ? (['select', 'highlight', 'underline', 'strikeout'].includes(st.activeTool || 'select')
+                ? '批注模式（禁止改字）· 划选任意文字即可批注'
+                : `批注绘制中（${st.activeTool}）· 禁止编辑正文`)
+            : st.mode === 'view'
+              ? '页面/视图模式 · 切回「编辑」可修改正文'
+              : st.placingTextBox
+                ? '放置文本框模式 · 点击文档任意位置创建文本框（Enter 手动换行，Esc 取消）'
+                : '编辑模式 · 单击任意文字原地修改（选中部分文字可局部改色/换字体）';
+      $('zoomLabel').textContent = Math.round((st.zoom || 1) * 100) + '%';
+      requestAnimationFrame(syncRulerPosition);
+
+      const banner = $('sigBanner');
+      if (st.lockedBySignature) {
+        $('sigBannerText').textContent = `检测到文档包含 ${st.signatureCount} 个数字签章，当前为只读保护模式；如需编辑，可剥离签章并另存为未签章副本。`;
+        banner.classList.add('show');
+      } else {
+        banner.classList.remove('show');
+      }
+      if (drawerMode) renderDrawer();
+    },
+    onSelectionChange(sel) {
+      curSelState = sel;
+      $('btnDeleteObj').disabled = (sel.mode !== 'selected' && sel.mode !== 'editing-text') || !editor.isEditable();
+      if (sel.mode === 'editing-text') {
+        $('btnBold').classList.toggle('active', Boolean(sel.bold));
+        $('btnItalic').classList.toggle('active', Boolean(sel.italic));
+        $('btnAlignLeft').classList.toggle('active', (sel.align || 'left') === 'left');
+        $('btnAlignCenter').classList.toggle('active', sel.align === 'center');
+        $('btnAlignRight').classList.toggle('active', sel.align === 'right');
+        $('colorInput').value = sel.color || '#000000';
+        if (sel.fontName) {
+          const fn = String(sel.fontName).toLowerCase();
+          for (const opt of $('fontSelect').options) {
+            const ov = opt.value.toLowerCase();
+            const ot = opt.textContent.toLowerCase();
+            if (fn.includes(ov) || ot.includes(fn) || (/楷体|kaiti/.test(fn) && ov === 'kaiti') || (/黑体|simhei/.test(fn) && ov === 'simhei') || (/仿宋|fangsong/.test(fn) && ov === 'fangsong') || (/雅黑|yahei/.test(fn) && ov === 'microsoft yahei') || (/宋体|simsun/.test(fn) && ov === 'simsun')) {
+              $('fontSelect').value = opt.value;
+              break;
+            }
+          }
+        }
+        if (sel.size) {
+          let bestOpt = $('sizeSelect').options[0], bestDiff = Infinity;
+          for (const opt of $('sizeSelect').options) {
+            const diff = Math.abs(parseFloat(opt.value) - sel.size);
+            if (diff < bestDiff) { bestDiff = diff; bestOpt = opt; }
+          }
+          if (bestOpt) $('sizeSelect').value = bestOpt.value;
+        }
+        if (sel.lineHeight) {
+          let bestLh = $('lineHeightSelect').options[0], bestLhDiff = Infinity;
+          for (const opt of $('lineHeightSelect').options) {
+            const diff = Math.abs(parseFloat(opt.value) - sel.lineHeight);
+            if (diff < bestLhDiff) { bestLhDiff = diff; bestLh = opt; }
+          }
+          if (bestLh) $('lineHeightSelect').value = bestLh.value;
+        }
+      } else {
+        $('btnBold').classList.remove('active');
+        $('btnItalic').classList.remove('active');
+        $('btnAlignLeft').classList.remove('active');
+        $('btnAlignCenter').classList.remove('active');
+        $('btnAlignRight').classList.remove('active');
+      }
+    },
+  });
+
+  async function loadSource(src, name) {
+    try {
+      currentFileName = name || 'document.ofd';
+      setStatus('正在加载 ' + currentFileName + ' …');
+      await editor.load(src);
+      if (!editor.lockedBySignature) {
+        setStatus(`已加载 ${currentFileName}（共 ${editor.session.pages.length} 页，可连续滚动并单击文字编辑）`, 'ok');
+      }
+    } catch (e) {
+      setStatus('加载失败：' + (e && e.message ? e.message : String(e)), 'err');
+    }
+  }
+
+  $('ribbonTabs').addEventListener('click', async (e) => {
+    const btn = e.target.closest('.tab');
+    if (!btn) return;
+    const tab = btn.dataset.tab;
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === btn));
+    document.querySelectorAll('.ribbon-group').forEach((g) => g.classList.toggle('active', g.dataset.group === tab));
+    if (tab === 'edit') await editor.setMode('edit');
+    else if (tab === 'annotate') await editor.setMode('annotate');
+    else await editor.setMode('view');
+  });
+
+  $('railNavBtn').addEventListener('click', () => { drawerMode = drawerMode === 'nav' ? null : 'nav'; renderDrawer(); });
+  $('railAnnotBtn').addEventListener('click', () => { drawerMode = drawerMode === 'annot' ? null : 'annot'; renderDrawer(); });
+  $('railInfoBtn').addEventListener('click', () => { drawerMode = drawerMode === 'info' ? null : 'info'; renderDrawer(); });
+  $('btnOpenAnnotPanel').addEventListener('click', () => { drawerMode = 'annot'; renderDrawer(); });
+  $('btnToggleNav').addEventListener('click', () => { drawerMode = drawerMode === 'nav' ? null : 'nav'; renderDrawer(); });
+  $('btnCloseDrawer').addEventListener('click', () => { drawerMode = null; renderDrawer(); });
+
+  $('toolSelect').addEventListener('click', () => editor.setTool('select'));
+  $('toolHighlight').addEventListener('click', () => { $('annotColorInput').value = '#ffdd00'; editor.setTool('highlight', '#ffdd00'); });
+  $('toolUnderline').addEventListener('click', () => { $('annotColorInput').value = '#16a34a'; editor.setTool('underline', '#16a34a'); });
+  $('toolStrikeout').addEventListener('click', () => { $('annotColorInput').value = '#dc2626'; editor.setTool('strikeout', '#dc2626'); });
+  $('toolPen').addEventListener('click', () => { $('annotColorInput').value = '#1e293b'; editor.setTool('pen', '#1e293b'); });
+  $('toolRectAnnot').addEventListener('click', () => { $('annotColorInput').value = '#dc2626'; editor.setTool('rectangle', '#dc2626'); });
+  $('toolNote').addEventListener('click', () => editor.setTool('note'));
+  $('annotColorInput').addEventListener('input', (e) => { editor.annotColor = e.target.value; });
+  $('btnAddWatermark').addEventListener('click', () => {
+    const txt = window.prompt('请输入水印文字：', '内部资料 · 请勿外传');
+    if (txt && txt.trim()) editor.addWatermarkAnnot(txt.trim());
+  });
+
+  $('btnToggleRuler').addEventListener('click', () => {
+    $('rulerBar').classList.toggle('hidden');
+    $('btnToggleRuler').classList.toggle('active', !$('rulerBar').classList.contains('hidden'));
+    requestAnimationFrame(syncRulerPosition);
+  });
+  $('scrollArea').addEventListener('scroll', syncRulerPosition, { passive: true });
+  window.addEventListener('resize', syncRulerPosition);
+  $('btnToggleMargins').addEventListener('click', () => editor.setShowMargins(!curState.showMargins));
+  $('btnToggleReadOnly').addEventListener('click', () => editor.setReadOnly(!curState.readOnly));
+
+  $('btnOpenLocal').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) loadSource(f, f.name);
+    e.target.value = '';
+  });
+  $('sampleSelect').addEventListener('change', (e) => loadSource(e.target.value, e.target.value.split('/').pop()));
+  $('btnStripSig').addEventListener('click', () => editor.stripSignatures());
+
+  $('btnExport').addEventListener('click', async () => {
+    try {
+      const t0 = performance.now();
+      const bytes = await editor.exportOfd();
+      const ms = (performance.now() - t0).toFixed(1);
+      const base = currentFileName.replace(/\.ofd$/i, '');
+      const suffix = editor.session && editor.session.signaturesStripped ? '_unsigned_edited.ofd' : '_edited.ofd';
+      const outName = base + suffix;
+      const blob = new Blob([bytes], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = outName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+      setStatus(`已导出 ${outName}（${(bytes.length / 1024).toFixed(1)} KB，耗时 ${ms} ms）`, 'ok');
+    } catch (e) {
+      setStatus('导出失败：' + (e && e.message ? e.message : String(e)), 'err');
+    }
+  });
+
+  function bindStyleBtn(el, fn) { el.addEventListener('mousedown', (e) => { e.preventDefault(); fn(); }); }
+  bindStyleBtn($('btnBold'), () => editor.setTextStyle({ bold: !curSelState.bold }));
+  bindStyleBtn($('btnItalic'), () => editor.setTextStyle({ italic: !curSelState.italic }));
+  bindStyleBtn($('btnSizeUp'), () => editor.setTextStyle({ size: Math.min(18, (curSelState.size || 4.2) + 0.6) }));
+  bindStyleBtn($('btnSizeDown'), () => editor.setTextStyle({ size: Math.max(2.0, (curSelState.size || 4.2) - 0.6) }));
+  bindStyleBtn($('btnAlignLeft'), () => editor.setTextStyle({ align: 'left' }));
+  bindStyleBtn($('btnAlignCenter'), () => editor.setTextStyle({ align: 'center' }));
+  bindStyleBtn($('btnAlignRight'), () => editor.setTextStyle({ align: 'right' }));
+
+  $('fontSelect').addEventListener('change', (e) => editor.setTextStyle({ fontName: e.target.value }));
+  $('sizeSelect').addEventListener('change', (e) => editor.setTextStyle({ size: parseFloat(e.target.value) }));
+  $('lineHeightSelect').addEventListener('change', (e) => editor.setTextStyle({ lineHeight: parseFloat(e.target.value) }));
+  $('colorInput').addEventListener('input', (e) => editor.setTextStyle({ color: e.target.value }));
+
+  $('btnUndo').addEventListener('click', () => editor.undo());
+  $('btnRedo').addEventListener('click', () => editor.redo());
+  $('btnDeleteObj').addEventListener('click', () => editor.deleteSelected());
+
+  $('btnAddText').addEventListener('click', () => editor.startInsertTextMode({
+    fontName: $('fontSelect').value, size: parseFloat($('sizeSelect').value), color: $('colorInput').value,
+  }));
+  $('btnAddImg').addEventListener('click', () => $('imgInput').click());
+  $('imgInput').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) editor.insertImage(f);
+    e.target.value = '';
+  });
+  $('btnAddPage').addEventListener('click', () => editor.addBlankPage());
+  $('btnDelPage').addEventListener('click', () => editor.deleteCurrentPage());
+  $('btnPageUp').addEventListener('click', () => editor.moveCurrentPage(-1));
+  $('btnPageDown').addEventListener('click', () => editor.moveCurrentPage(1));
+  $('btnPrevPage').addEventListener('click', () => editor.goToPage((curState.pageIndex || 0) - 1));
+  $('btnNextPage').addEventListener('click', () => editor.goToPage((curState.pageIndex || 0) + 1));
+  $('btnZoomOut').addEventListener('click', () => editor.setZoom((curState.zoom || 1) - 0.15));
+  $('btnZoomIn').addEventListener('click', () => editor.setZoom((curState.zoom || 1) + 0.15));
+
+  loadSource($('sampleSelect').value, $('sampleSelect').value.split('/').pop());
+</script>
+</body>
+</html>
