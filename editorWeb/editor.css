@@ -2875,3 +2875,18 @@ html, body {
 .agent-takeover-btn:active {
   transform: scale(0.96);
 }
+
+/* AI 操作中锁定画布与编辑工具栏，禁止点击修改但保留 #scrollArea 自由滚动查看与「接管」按钮 */
+body.agent-working #editorMount {
+  pointer-events: none !important;
+  user-select: none !important;
+}
+
+body.agent-working .ribbon {
+  pointer-events: none;
+  opacity: 0.65;
+}
+
+body.agent-working #scrollArea {
+  cursor: default;
+}

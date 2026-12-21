@@ -459,15 +459,32 @@ export function initAiPanel(ctx) {
   function syncAgentWorkingOverlay(forceOff = false) {
     const glowEl = $('agentCanvasGlow');
     const hudEl = $('agentCanvasHud');
-    if (!glowEl || !hudEl) return;
-    if (forceOff || aiAbortRequested || !aiBusy) {
-      glowEl.classList.remove('active');
-      hudEl.classList.remove('active');
-      return;
+    const isActive = !forceOff && !aiAbortRequested && Boolean(aiBusy);
+    document.body.classList.toggle('agent-working', isActive);
+    if (isActive && ctx.editor) {
+      // AI 操作中禁止画布编辑：自动提交/退出可能打开的行内编辑与对象选区
+      if (ctx.editor.activeTextEdit && ctx.editor.commitTextEdit) {
+        ctx.editor.commitTextEdit().catch(() => {});
+      }
+      if (ctx.editor.clearSelection) ctx.editor.clearSelection();
     }
-    glowEl.classList.add('active');
-    hudEl.classList.add('active');
+    if (!glowEl || !hudEl) return;
+    glowEl.classList.toggle('active', isActive);
+    hudEl.classList.toggle('active', isActive);
   }
+
+  // AI 操作中拦截画布编辑类快捷键（撤销/重做/删除/保存），但保留 AI 输入框正常打字入队与画布滚动快捷键
+  document.addEventListener('keydown', (ev) => {
+    if (!document.body.classList.contains('agent-working')) return;
+    const t = ev.target;
+    const inAiOrForm = t && (t.closest && t.closest('#aiPromptInput, #aiCfgBox') || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA');
+    if (inAiOrForm) return;
+    const k = String(ev.key || '').toLowerCase();
+    if (k === 'delete' || k === 'backspace' || ((ev.ctrlKey || ev.metaKey) && ['z', 'y', 's', 'x', 'v'].includes(k))) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }
+  }, true);
 
   if ($('btnAgentTakeover')) {
     $('btnAgentTakeover').addEventListener('click', () => {
