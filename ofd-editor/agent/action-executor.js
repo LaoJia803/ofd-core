@@ -48,7 +48,7 @@ function parseFontSizeMm(raw, isWatermark = false) {
 }
 
 export const actionExecutorMethods = {
-  async applyAiActions(actions = []) {
+  async applyAiActions(actions = [], execOpts = {}) {
     const rawList = Array.isArray(actions) ? actions : [actions];
     // 归一化大模型偶发别名（如 edit_text → replace_text、style_paragraph → format_paragraph），降低漏执行率
     const ACTION_ALIASES = {
@@ -115,9 +115,14 @@ export const actionExecutorMethods = {
     const details = [];
     let executed = 0;
     let failed = 0;
+    let aborted = false;
     let lastFocus = null;
-    // 事务化撤销基线：多步复合指令在批次完成后合并为单条撤销记录，按一次 Ctrl+Z 即可整批回退
-    const preHistCursor = (this.history && Array.isArray(this.history.stack) && list.length > 1) ? this.history.cursor : -1;
+    const shouldAbort = typeof execOpts.shouldAbort === 'function' ? execOpts.shouldAbort : null;
+    // 事务化撤销基线：支持外部传入共享基线（含重试轮次合并为单条快照），一次 Ctrl+Z 整批回退
+    const hasHist = this.history && Array.isArray(this.history.stack);
+    const preHistCursor = Number.isInteger(execOpts.preHistCursor) && execOpts.preHistCursor >= 0
+      ? execOpts.preHistCursor
+      : (hasHist && list.length > 1 ? this.history.cursor : -1);
     const setFocus = (pageIndex, box = null) => {
       if (pageIndex == null || !Number.isFinite(Number(pageIndex))) return;
       lastFocus = { pageIndex: Number(pageIndex), box: box && typeof box === 'object' ? { ...box } : box };
@@ -159,8 +164,14 @@ export const actionExecutorMethods = {
     };
 
     for (const act of list) {
+      if (shouldAbort && shouldAbort()) {
+        aborted = true;
+        logs.push('已接管暂停，中止后续步骤');
+        break;
+      }
       if (!act || !act.action) continue;
       const type = String(act.action);
+      try {
       if (type === 'generate_official_doc' && act.schema) {
         const res = await this.loadOfficialDoc(act.schema);
         logs.push(`已生成公文《${res.title}》（共 ${res.pageCount} 页）`);
@@ -1412,6 +1423,9 @@ export const actionExecutorMethods = {
       } else {
         recordFail(type, `不支持的指令：${type}`);
       }
+      } catch (actErr) {
+        recordFail(type, `${type} 执行异常：${actErr && actErr.message ? actErr.message : String(actErr)}`);
+      }
     }
 
     // 将多步复合指令期间产生的多条中间撤销快照压缩为单条原子快照（Ctrl+Z 一次整批回退）
@@ -1429,7 +1443,7 @@ export const actionExecutorMethods = {
       });
     }
 
-    return { executed, failed, logs, details };
+    return { executed, failed, aborted, logs, details };
   },
 
   /**

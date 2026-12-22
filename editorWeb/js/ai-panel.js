@@ -643,14 +643,20 @@ export function initAiPanel(ctx) {
         ? await ctx.editor.getDocumentContext({ maxChars: 2400, fileName: ctx.currentFileName })
         : null;
 
+      const batchPreHistCursor = (ctx.editor.history && Array.isArray(ctx.editor.history.stack))
+        ? ctx.editor.history.cursor
+        : -1;
+      const execOpts = { shouldAbort: () => aiAbortRequested, preHistCursor: batchPreHistCursor };
+
       // ===== 第 1 层：确定性规则路由引擎（零 LLM 调用、零格式漂移、毫秒级直达） =====
       const detRes = OFDEditor.parseDeterministicCommand
         ? OFDEditor.parseDeterministicCommand(q, docCtx)
         : null;
+      let detPartialOk = null;
       if (detRes && detRes.mode === 'actions' && Array.isArray(detRes.actions) && detRes.actions.length) {
-        const detExec = await ctx.editor.applyAiActions(detRes.actions);
-        // 若确定性指令命中成功（或当前无 LLM 可兜底），直接返回结果
-        if (detExec.executed > 0 || !activeProf) {
+        const detExec = await ctx.editor.applyAiActions(detRes.actions, execOpts);
+        // 仅当全部步骤成功（failed === 0）或被用户接管中止或无 LLM 可兜底时直接返回；部分失败则交由 LLM 仅补修失败项
+        if ((detExec.executed > 0 && detExec.failed === 0) || detExec.aborted || !activeProf) {
           debugEntry.model = '确定性规则引擎';
           debugEntry.endpoint = 'rule-engine';
           debugEntry.requestPayload = { mode: 'deterministic', prompt: q };
@@ -660,18 +666,29 @@ export function initAiPanel(ctx) {
           debugEntry.execLogs = badges;
           aiMessages[pendingIdx] = {
             role: 'assistant',
-            text: detRes.reply || '已由确定性规则引擎完成文档操作。',
+            text: detExec.aborted
+              ? '已接管，规则引擎后续步骤已中止。'
+              : (detExec.failed > 0 ? `部分步骤未命中（${detExec.failed} 项），其余已完成。` : (detRes.reply || '已由确定性规则引擎完成文档操作。')),
             badges,
           };
           debugEntry.status = 'ok';
           debugEntry.durationMs = Math.round(performance.now() - tStart);
           return;
         }
+        if (detExec.executed > 0 && detExec.failed > 0) {
+          detPartialOk = detExec;
+        }
       }
 
-      // ===== 第 2 层：大模型规划（复杂语义、公文撰稿、模糊改写） =====
+      // ===== 第 2 层：大模型规划（复杂语义、公文撰稿、模糊改写，或规则引擎部分失败补修） =====
+      const llmPrompt = detPartialOk
+        ? `【规则引擎部分完成，请仅补修未命中项】用户原需求：「${q}」。\n` +
+          `已完成（切勿重复执行）：${(detPartialOk.details || []).filter((d) => d.ok).map((d) => d.message).join('；')}\n` +
+          `未命中失败项：${(detPartialOk.details || []).filter((d) => !d.ok).map((d) => `${d.action} → ${d.message}`).join('；')}\n` +
+          `请直接调用对应工具（或返回标准 JSON actions）仅修复上述失败项。`
+        : q;
       const rawRes = activeProf
-        ? await callLlmForOfd(q, debugEntry, aiAbortController ? aiAbortController.signal : undefined)
+        ? await callLlmForOfd(llmPrompt, debugEntry, aiAbortController ? aiAbortController.signal : undefined)
         : OFDEditor.generateLocalOfficialDocFromPrompt(q);
       if (aiAbortRequested) {
         const abortErr = new Error('已暂停当前 AI 任务');
@@ -741,12 +758,15 @@ export function initAiPanel(ctx) {
           result.actions = san.actions;
           if (san.notes && san.notes.length) guardNotes.push(...san.notes);
         }
-        const exec = await ctx.editor.applyAiActions(result.actions);
-        let allLogs = exec.logs.slice();
-        let replyText = result.reply || '已执行文档修改指令。';
+        const exec = await ctx.editor.applyAiActions(result.actions, execOpts);
+        let allLogs = [
+          ...(detPartialOk ? (detPartialOk.details || []).filter((d) => d.ok).map((d) => d.message) : []),
+          ...exec.logs,
+        ];
+        let replyText = exec.aborted ? '已接管，公文助手后续步骤已中止。' : (result.reply || '已执行文档修改指令。');
 
         // 执行失败自动纠错闭环（最多 1 轮）：将失败项与最新文档上下文回传大模型，仅补发修正后的指令
-        if (activeProf && !aiAbortRequested && exec.failed > 0) {
+        if (activeProf && !aiAbortRequested && !exec.aborted && exec.failed > 0) {
           const failedItems = (exec.details || []).filter((d) => !d.ok);
           const okItems = (exec.details || []).filter((d) => d.ok);
           aiMessages[pendingIdx] = {
@@ -759,7 +779,7 @@ export function initAiPanel(ctx) {
             `【执行反馈自动纠错】用户原需求：「${q}」。\n` +
             (okItems.length ? `已成功执行（切勿重复执行）：${okItems.map((d) => d.message).join('；')}\n` : '') +
             `执行失败项：${failedItems.map((d) => `${d.action} → ${d.message}`).join('；')}\n` +
-            `请严格对照上方最新 OFD JSON 上下文中的真实 paragraphs[j].id、paragraphs[j].text 或 page+paraIndex，仅返回用于修复失败项的 actions（JSON）。`;
+            `请严格对照上方最新 OFD JSON 上下文中的真实 paragraphs[j].id、paragraphs[j].text 或 page+paraIndex，直接调用对应工具（或返回标准 JSON actions）仅修复失败项。`;
           try {
             const retryRaw = await callLlmForOfd(retryPrompt, debugEntry, aiAbortController ? aiAbortController.signal : undefined);
             if (!aiAbortRequested) {
@@ -767,12 +787,15 @@ export function initAiPanel(ctx) {
               const retryNorm = normalizeAiResult(retryRaw);
               if (retryNorm && retryNorm.mode === 'actions' && Array.isArray(retryNorm.actions) && retryNorm.actions.length) {
                 let retryActs = retryNorm.actions;
+                const freshDocCtx = ctx.editor.getDocumentContext
+                  ? await ctx.editor.getDocumentContext({ maxChars: 2400, fileName: ctx.currentFileName })
+                  : docCtx;
                 if (OFDEditor.sanitizeAgentActions) {
-                  const san2 = OFDEditor.sanitizeAgentActions(retryActs, q, docCtx);
+                  const san2 = OFDEditor.sanitizeAgentActions(retryActs, q, freshDocCtx);
                   retryActs = san2.actions;
                   if (san2.notes && san2.notes.length) guardNotes.push(...san2.notes);
                 }
-                const retryExec = await ctx.editor.applyAiActions(retryActs);
+                const retryExec = await ctx.editor.applyAiActions(retryActs, execOpts);
                 allLogs = [...okItems.map((d) => d.message), '自动纠错重试', ...retryExec.logs];
                 if (retryNorm.reply) replyText = retryNorm.reply;
               }

@@ -445,33 +445,44 @@ ${innerParts.join("\n")}
   }
 
   // ofd-editor/agent/ofd-agent.js
-  var COLOR_MAP = {
-    红: "#dc2626",
-    红色: "#dc2626",
-    大红: "#cc0000",
-    国标红: "#cc0000",
-    蓝: "#2563eb",
-    蓝色: "#2563eb",
-    深蓝: "#1d4ed8",
-    绿: "#16a34a",
-    绿色: "#16a34a",
-    黄: "#facc15",
-    黄色: "#facc15",
-    黑: "#000000",
-    黑色: "#000000",
-    灰: "#64748b",
-    灰色: "#64748b",
-    浅灰: "#94a3b8",
-    紫: "#7c3aed",
-    紫色: "#7c3aed",
-    橙: "#ea580c",
-    橙色: "#ea580c"
-  };
+  var COLOR_MAP_MULTI = [
+    ["红色", "#dc2626"],
+    ["大红", "#cc0000"],
+    ["国标红", "#cc0000"],
+    ["蓝色", "#2563eb"],
+    ["深蓝", "#1d4ed8"],
+    ["绿色", "#16a34a"],
+    ["黄色", "#facc15"],
+    ["黑色", "#000000"],
+    ["灰色", "#64748b"],
+    ["浅灰", "#94a3b8"],
+    ["紫色", "#7c3aed"],
+    ["橙色", "#ea580c"],
+    ["标红", "#dc2626"],
+    ["变红", "#dc2626"]
+  ];
+  var COLOR_MAP_SINGLE = [
+    ["红", "#dc2626"],
+    ["蓝", "#2563eb"],
+    ["绿", "#16a34a"],
+    ["黄", "#facc15"],
+    ["黑", "#000000"],
+    ["灰", "#64748b"],
+    ["紫", "#7c3aed"],
+    ["橙", "#ea580c"]
+  ];
+  function stripNonColorNoise(text) {
+    return String(text || "").replace(/[「『“"'][^「『“"'」』”']*[」』”"']/g, " ").replace(/(?:黑体|红头|红星|黑名单|白名单|黄页|蓝图|绿灯)/g, " ");
+  }
   function extractColorFromPrompt(text, fallback = "") {
     const hex = String(text || "").match(/#[0-9a-fA-F]{6}\b/);
     if (hex) return hex[0];
-    for (const [k, v] of Object.entries(COLOR_MAP)) {
-      if (text.includes(k)) return v;
+    const cleaned = stripNonColorNoise(text);
+    for (const [k, v] of COLOR_MAP_MULTI) {
+      if (cleaned.includes(k)) return v;
+    }
+    for (const [k, v] of COLOR_MAP_SINGLE) {
+      if (cleaned.includes(k)) return v;
     }
     return fallback;
   }
@@ -487,8 +498,31 @@ ${innerParts.join("\n")}
   function isOpenEndedWriting(q) {
     return /(?:写一份|起草|生成一份|帮我写|润色|扩写|缩写|改写|总结|概括|提炼|翻译|分析|评价|检查错别字|怎么|为什么|什么意思|歌词|续写)/.test(q);
   }
+  var PROTECTED_SPAN_RE = /\[第\d+页·第\d+(?:段|行)\([^\]]*\)\]|[「『“"'][^「『“"'」』”']*[」』”"']/g;
   function hasCompoundConnector(q) {
-    return /(?:，|,|；|;|。|\s)(?:并且|然后|同时|并把|再把|接着|另外|顺便)|[，；;]/.test(q);
+    const masked = String(q || "").replace(PROTECTED_SPAN_RE, '""');
+    return /(?:，|,|；|;|。|\s)(?:并且|然后|同时|并把|再把|接着|另外|顺便)|[，；;]/.test(masked);
+  }
+  function splitClausesRespectingQuotes(q) {
+    const s = String(q || "");
+    const placeholders = [];
+    const masked = s.replace(PROTECTED_SPAN_RE, (m) => {
+      const idx = placeholders.push(m) - 1;
+      return `${idx}`;
+    });
+    return masked.split(/[，；;。]+|(?:并且|然后|同时|再把|并把)/).map((seg) => seg.replace(/\uE000(\d+)\uE001/g, (_, i) => placeholders[Number(i)] || "")).map((seg) => seg.replace(/^(?:并且|然后|同时|再|并|且|请|帮我)+/, "").trim()).filter(Boolean);
+  }
+  function matchRefTag(text) {
+    const m = String(text || "").match(/\[第(\d+)页·第(\d+)(段|行)\((?:所属)?段落id:(\d+)[^\]]*\)\]/);
+    if (!m) return null;
+    return {
+      full: m[0],
+      index: m.index,
+      page: Number(m[1]),
+      num: Number(m[2]),
+      kind: m[3],
+      targetId: m[4]
+    };
   }
   function parseFormatPropsFromText(text) {
     const fmt4 = {};
@@ -589,18 +623,18 @@ ${innerParts.join("\n")}
   function parseDeterministicCommand(rawPrompt, docCtx = null) {
     const q = String(rawPrompt || "").trim();
     if (!q || isOpenEndedWriting(q)) return null;
-    const scopedRefM = q.match(/\[第(\d+)页·第(\d+)段\(段落id:(\d+)\)\]/);
-    if (scopedRefM) {
-      const restAfterRef = q.slice(scopedRefM.index + scopedRefM[0].length).replace(/^(?:的?(?:文字|内容)?(?:中|里)?)[，,：:\s]*/, "").trim();
+    const scopedRef = matchRefTag(q);
+    if (scopedRef) {
+      const restAfterRef = q.slice(scopedRef.index + scopedRef.full.length).replace(/^(?:的?(?:文字|内容)?(?:中|里)?)[，,：:\s]*/, "").trim();
       const scopedRepM = restAfterRef.match(/^(?:请|帮我)?(?:把|将)\s*[「『“"']?([^「『“"'」』”']+?)[」』”"']?\s*(?:替换为|替换成|改为|改成|换成)\s*[「『“"']?([^「『“"'」』”']*?)[」』”"']?[。！!]?$/);
       if (scopedRepM && scopedRepM[1].trim()) {
         return {
           mode: "actions",
-          reply: `已将第 ${scopedRefM[1]} 页第 ${scopedRefM[2]} 段中的「${scopedRepM[1].trim()}」替换为「${scopedRepM[2].trim()}」。`,
+          reply: `已将第 ${scopedRef.page} 页第 ${scopedRef.num} ${scopedRef.kind}中的「${scopedRepM[1].trim()}」替换为「${scopedRepM[2].trim()}」。`,
           actions: [{
             action: "replace_text",
-            target: scopedRefM[3],
-            page: Number(scopedRefM[1]),
+            target: scopedRef.targetId,
+            page: scopedRef.page,
             find: scopedRepM[1].trim(),
             replace: scopedRepM[2].trim()
           }],
@@ -609,7 +643,7 @@ ${innerParts.join("\n")}
       }
     }
     if (hasCompoundConnector(q) && !/版记|红头/.test(q) && !/^(?:请|帮我)?(?:把|将)\s*[「『“"']/.test(q)) {
-      const rawClauses = q.split(/[，；;。]+|(?:并且|然后|同时|再把|并把)/).map((s) => s.replace(/^(?:并且|然后|同时|再|并|且|请|帮我)+/, "").trim()).filter(Boolean);
+      const rawClauses = splitClausesRespectingQuotes(q);
       if (rawClauses.length >= 2 && rawClauses.length <= 8) {
         const mergedActions = [];
         let inheritedTarget = "";
@@ -900,15 +934,15 @@ ${innerParts.join("\n")}
         };
       }
     }
-    const refM = q.match(/\[第(\d+)页·第(\d+)段\(段落id:(\d+)\)\]/);
-    if (refM) {
-      const targetId = refM[3];
-      const rest = q.replace(refM[0], "").trim();
+    const refTag = matchRefTag(q);
+    if (refTag) {
+      const targetId = refTag.targetId;
+      const rest = q.replace(refTag.full, "").trim();
       if (/^(?:删除|删掉|去掉)[。！!]?$/.test(rest)) {
         return {
           mode: "actions",
-          reply: `已删除第 ${refM[1]} 页第 ${refM[2]} 段。`,
-          actions: [{ action: "delete_paragraph", target: targetId }],
+          reply: `已删除第 ${refTag.page} 页第 ${refTag.num} ${refTag.kind}所在段落。`,
+          actions: [{ action: "delete_paragraph", target: targetId, page: refTag.page }],
           deterministic: true
         };
       }
@@ -916,8 +950,8 @@ ${innerParts.join("\n")}
       if (fmtProps) {
         return {
           mode: "actions",
-          reply: `已按指令调整第 ${refM[1]} 页第 ${refM[2]} 段样式。`,
-          actions: [{ action: "format_paragraph", target: targetId, ...fmtProps }],
+          reply: `已按指令调整第 ${refTag.page} 页第 ${refTag.num} ${refTag.kind}所在段落样式。`,
+          actions: [{ action: "format_paragraph", target: targetId, page: refTag.page, ...fmtProps }],
           deterministic: true
         };
       }
@@ -950,9 +984,23 @@ ${innerParts.join("\n")}
     const list = Array.isArray(actions) ? actions : [actions];
     const out = [];
     const notes = [];
+    const qNoNoise = stripNonColorNoise(q);
+    const qClauses = splitClausesRespectingQuotes(q);
+    const getLocalClause = (keyword) => {
+      if (!keyword || qClauses.length <= 1) return q;
+      const hit = qClauses.find((c) => c.includes(keyword));
+      return hit || q;
+    };
+    const pickScope = (a) => {
+      const sc = {};
+      if (a.target != null && String(a.target).trim() !== "") sc.target = a.target;
+      if (a.page != null) sc.page = a.page;
+      if (a.paraIndex != null) sc.paraIndex = a.paraIndex;
+      return sc;
+    };
     const userMentionedFont = /(字体|宋体|仿宋|黑体|楷体|微软雅黑|SimSun|FangSong|SimHei|KaiTi|YaHei)/i.test(q);
     const userMentionedSize = /(字号|字体大小|号字|[一二三四五六初]号|小[一二三四五六]|大一点|小一点|\d+\s*(?:pt|mm|px))/i.test(q);
-    const userMentionedColor = /(颜色|改色|标红|变红|红|蓝|绿|黄|黑|灰|紫|橙|#[0-9a-f]{6})/i.test(q);
+    const userMentionedColor = /(颜色|改色|标红|变红|红|蓝|绿|黄|黑|灰|紫|橙|#[0-9a-f]{6})/i.test(qNoNoise);
     const userMentionedBold = /(加粗|粗体|取消加粗|不加粗)/i.test(q);
     const userMentionedItalic = /(斜体|倾斜|取消斜体)/i.test(q);
     const userMentionedIndent = /(缩进|顶格)/i.test(q);
@@ -965,35 +1013,39 @@ ${innerParts.join("\n")}
       if (act.action === "replace_text" && act.find && typeof act.replace === "string") {
         const findStr = String(act.find);
         const repStr = String(act.replace);
-        if (repStr === "" && /删除线/.test(q) && !/删掉|删除文字|删除该段|删除整段/.test(q)) {
-          const color = extractColorFromPrompt(q, "#dc2626");
+        const localQ = getLocalClause(findStr);
+        if (repStr === "" && /删除线/.test(localQ) && !/删掉|删除文字|删除该段|删除整段/.test(localQ)) {
+          const color = extractColorFromPrompt(localQ, "#dc2626");
           notes.push("已将误删文字的 replace_text 纠正为 annotate_text(strikeout)");
-          out.push({ action: "annotate_text", find: findStr, kind: "strikeout", color });
+          out.push({ action: "annotate_text", ...pickScope(act), find: findStr, kind: "strikeout", color });
           continue;
         }
         if (repStr.endsWith(findStr) && /^[ \u3000]+$/.test(repStr.slice(0, repStr.length - findStr.length))) {
           const spaces = repStr.slice(0, repStr.length - findStr.length);
           const chars = spaces.includes("　") ? spaces.length : Math.max(1, Math.round(spaces.length / 2));
           notes.push(`已将空格伪缩进转换为原生首行缩进（${Math.min(8, chars)} 字符）`);
-          out.push({ action: "format_paragraph", target: findStr, firstLineIndentChars: Math.min(8, chars) });
+          out.push({ action: "format_paragraph", ...pickScope(act), target: act.target || findStr, firstLineIndentChars: Math.min(8, chars) });
           continue;
         }
       }
       if (act.action === "style_text" && act.find) {
-        if (/(?:涂黑|脱敏|打码)/.test(q) && !/加粗|斜体|字号|字体/.test(q)) {
+        const localQ = getLocalClause(String(act.find));
+        const hasExplicitTextStyle = act.bold != null || act.italic != null || act.size != null || act.fontName != null || act.font != null;
+        const localHasTextStyleIntent = /(?:加粗|斜体|字号|字体|标红|变红|改色|文字颜色|字色)/.test(localQ);
+        if (/(?:涂黑|脱敏|打码)/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle) {
           notes.push("已将误用的 style_text 纠正为 redact_text");
-          out.push({ action: "redact_text", find: act.find, color: "#000000" });
+          out.push({ action: "redact_text", ...pickScope(act), find: act.find, color: "#000000" });
           continue;
         }
-        const wantUnderline = Boolean(act.underline) || /下划线/.test(q) && !/加粗|斜体|字号|字体/.test(q);
-        const wantStrike = Boolean(act.strikeout || act.strikethrough) || /删除线/.test(q) && !/加粗|斜体|字号|字体/.test(q);
-        const wantHighlight = Boolean(act.highlight) || /高亮/.test(q) && !/加粗|斜体|字号|字体/.test(q);
+        const wantUnderline = Boolean(act.underline) || /下划线/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle;
+        const wantStrike = Boolean(act.strikeout || act.strikethrough) || /删除线/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle;
+        const wantHighlight = Boolean(act.highlight) || /高亮/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle;
         if (wantUnderline || wantStrike || wantHighlight) {
           const kind = wantUnderline ? "underline" : wantStrike ? "strikeout" : "highlight";
           const defaultColors = { highlight: "#ffdd00", underline: "#16a34a", strikeout: "#dc2626" };
-          const color = act.color || extractColorFromPrompt(q, defaultColors[kind]);
+          const color = act.color || extractColorFromPrompt(localQ, defaultColors[kind]);
           notes.push(`已将误用的 style_text 纠正为 annotate_text(${kind})`);
-          out.push({ action: "annotate_text", find: act.find, kind, color });
+          out.push({ action: "annotate_text", ...pickScope(act), find: act.find, kind, color });
           continue;
         }
         const strippedStyle = [];
@@ -1022,9 +1074,12 @@ ${innerParts.join("\n")}
         if (strippedStyle.length) notes.push(`已剥离 style_text 未请求的样式字段：${strippedStyle.join(",")}`);
       }
       if (act.action === "format_paragraph") {
-        const wantUnderline = Boolean(act.underline) || /下划线/.test(q) && !/加粗|斜体|字号|字体|缩进|行高|对齐|宽度/.test(q);
-        const wantStrike = Boolean(act.strikeout || act.strikethrough) || /删除线/.test(q) && !/加粗|斜体|字号|字体|缩进|行高|对齐|宽度/.test(q);
-        const wantHighlight = Boolean(act.highlight) || /高亮/.test(q) && !/加粗|斜体|字号|字体|缩进|行高|对齐|宽度/.test(q);
+        const hasExplicitParaStyle = act.bold != null || act.italic != null || act.size != null || act.fontName != null || act.align != null || act.alignTo != null || act.firstLineIndentChars != null || act.lineHeight != null || act.matchWidth != null;
+        const localQ = getLocalClause(String(act.target || "").replace(/^#/, ""));
+        const localHasParaIntent = /加粗|斜体|字号|字体|缩进|行高|行距|对齐|宽度/.test(localQ);
+        const wantUnderline = Boolean(act.underline) || /下划线/.test(localQ) && !localHasParaIntent && !hasExplicitParaStyle;
+        const wantStrike = Boolean(act.strikeout || act.strikethrough) || /删除线/.test(localQ) && !localHasParaIntent && !hasExplicitParaStyle;
+        const wantHighlight = Boolean(act.highlight) || /高亮/.test(localQ) && !localHasParaIntent && !hasExplicitParaStyle;
         if (wantUnderline || wantStrike || wantHighlight) {
           let anchorText = "";
           const tgt = String(act.target || "").replace(/^#/, "").trim();
@@ -1041,9 +1096,9 @@ ${innerParts.join("\n")}
           if (anchorText) {
             const kind = wantUnderline ? "underline" : wantStrike ? "strikeout" : "highlight";
             const defaultColors = { highlight: "#ffdd00", underline: "#16a34a", strikeout: "#dc2626" };
-            const color = act.color || extractColorFromPrompt(q, defaultColors[kind]);
+            const color = act.color || extractColorFromPrompt(localQ, defaultColors[kind]);
             notes.push(`已将误用的 format_paragraph 纠正为 annotate_text(${kind})`);
-            out.push({ action: "annotate_text", find: anchorText, kind, color });
+            out.push({ action: "annotate_text", ...pickScope(act), find: anchorText, kind, color });
             continue;
           }
         }
@@ -10796,7 +10851,7 @@ ${pg.objects.join("\n")}
     return void 0;
   }
   var actionExecutorMethods = {
-    async applyAiActions(actions = []) {
+    async applyAiActions(actions = [], execOpts = {}) {
       const rawList = Array.isArray(actions) ? actions : [actions];
       const ACTION_ALIASES = {
         edit_text: "replace_text",
@@ -10859,8 +10914,11 @@ ${pg.objects.join("\n")}
       const details = [];
       let executed = 0;
       let failed = 0;
+      let aborted = false;
       let lastFocus = null;
-      const preHistCursor = this.history && Array.isArray(this.history.stack) && list.length > 1 ? this.history.cursor : -1;
+      const shouldAbort = typeof execOpts.shouldAbort === "function" ? execOpts.shouldAbort : null;
+      const hasHist = this.history && Array.isArray(this.history.stack);
+      const preHistCursor = Number.isInteger(execOpts.preHistCursor) && execOpts.preHistCursor >= 0 ? execOpts.preHistCursor : hasHist && list.length > 1 ? this.history.cursor : -1;
       const setFocus = (pageIndex, box = null) => {
         if (pageIndex == null || !Number.isFinite(Number(pageIndex))) return;
         lastFocus = { pageIndex: Number(pageIndex), box: box && typeof box === "object" ? { ...box } : box };
@@ -10900,1205 +10958,1214 @@ ${pg.objects.join("\n")}
         failed++;
       };
       for (const act of list) {
+        if (shouldAbort && shouldAbort()) {
+          aborted = true;
+          logs.push("已接管暂停，中止后续步骤");
+          break;
+        }
         if (!act || !act.action) continue;
         const type = String(act.action);
-        if (type === "generate_official_doc" && act.schema) {
-          const res = await this.loadOfficialDoc(act.schema);
-          logs.push(`已生成公文《${res.title}》（共 ${res.pageCount} 页）`);
-          executed++;
-          continue;
-        }
-        if (type === "new_blank_doc") {
-          const bytes = await createBlankOfdBytes({ title: act.title || "未命名文档" });
-          await this.load(bytes);
-          logs.push(`已新建空白文档「${act.title || "未命名文档"}」`);
-          executed++;
-          continue;
-        }
-        if (!this.session) {
-          logs.push("尚未加载文档，跳过修改指令");
-          continue;
-        }
-        const readOnlyAllowed = [
-          "strip_signatures",
-          "set_read_only",
-          "set_view_options",
-          "find_text",
-          "clear_find",
-          "go_to_page",
-          "set_zoom",
-          "check_compliance",
-          "export_document"
-        ];
-        if ((this.lockedBySignature || this.readOnly) && !readOnlyAllowed.includes(type)) {
-          logs.push("当前文档处于只读/签章锁定状态，无法修改（可先剥离签章或退出只读）");
-          continue;
-        }
-        if (this.mode !== "edit" && ["replace_text", "style_text", "delete_paragraph", "format_paragraph", "normalize_gb9704", "append_paragraph", "insert_text_after", "insert_line", "insert_rect", "add_red_header", "add_footer_record", "redact_text", "delete_object", "update_object_geometry", "reorder_object", "append_table", "add_header_footer", "remove_header_footer", "add_page_numbers", "remove_page_numbers"].includes(type)) {
-          await this.setMode("edit");
-        }
-        if (type === "replace_text") {
-          const findStr = act.find || act.oldText || act.from || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "");
-          const repStr = act.replace != null ? act.replace : act.newText != null ? act.newText : act.to != null ? act.to : "";
-          if (!findStr) {
-            recordFail(type, "replace_text 缺少 find 参数，跳过");
+        try {
+          if (type === "generate_official_doc" && act.schema) {
+            const res = await this.loadOfficialDoc(act.schema);
+            logs.push(`已生成公文《${res.title}》（共 ${res.pageCount} 页）`);
+            executed++;
             continue;
           }
-          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
-          const res = await this.replaceAllMatches(String(findStr), String(repStr), { fuzzySpace: true, ...scope });
-          recordIdMap(res.idMap);
-          if (res.replaced > 0) {
-            if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
-            recordOk(type, repStr === "" ? `已删除「${findStr}」（共 ${res.replaced} 处）` : `替换「${findStr}」→「${repStr}」（共 ${res.replaced} 处）`);
-          } else {
-            recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${findStr}」（未修改）`);
-          }
-        } else if (type === "style_text") {
-          const findStr = String(act.find || act.text || act.target || "").trim();
-          if (!findStr) {
-            recordFail(type, "style_text 缺少 find 参数，跳过");
+          if (type === "new_blank_doc") {
+            const bytes = await createBlankOfdBytes({ title: act.title || "未命名文档" });
+            await this.load(bytes);
+            logs.push(`已新建空白文档「${act.title || "未命名文档"}」`);
+            executed++;
             continue;
           }
-          const patch = {};
-          if (act.bold != null) patch.bold = Boolean(act.bold);
-          if (act.italic != null) patch.italic = Boolean(act.italic);
-          if (act.color) patch.color = String(act.color);
-          if (act.fontName || act.font) patch.fontName = String(act.fontName || act.font);
-          const parsedSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
-          if (parsedSz != null) patch.size = parsedSz;
-          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
-          const res = await this.styleTextMatches(findStr, patch, { pageIndex: scope.pageIndex, targetId: scope.targetId });
-          recordIdMap(res.idMap);
-          if (res.styled > 0) {
-            if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
-            recordOk(type, `已为「${findStr}」设置局部样式（共 ${res.styled} 处）`);
-          } else {
-            recordFail(type, `未在页面找到「${findStr}」（未设置局部样式）`);
-          }
-        } else if (type === "delete_paragraph") {
-          const rawTarget = String(act.text || act.find || act.target || act.id || "").trim();
-          const targetText = resolveTargetId(rawTarget);
-          if (!targetText && act.paraIndex == null) {
-            recordFail(type, "delete_paragraph 缺少 target/paraIndex 参数，跳过");
+          if (!this.session) {
+            logs.push("尚未加载文档，跳过修改指令");
             continue;
           }
-          const idClean = targetText.replace(/^#/, "");
-          let deletedById = false;
-          if (act.paraIndex != null && Number(act.paraIndex) >= 1) {
-            const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
-            const parsed = await this._ensurePageParsed(pi);
-            if (parsed) {
-              const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => Math.abs((a.box?.y || 0) - (b.box?.y || 0)) > 2 ? (a.box?.y || 0) - (b.box?.y || 0) : (a.box?.x || 0) - (b.box?.x || 0));
-              const hit = blocks[Number(act.paraIndex) - 1];
-              if (hit && hit.ids && hit.ids.length) {
-                setFocus(pi, hit.box ? { x: hit.box.x, y: hit.box.y, w: hit.box.w, h: 0 } : null);
-                await this.deleteObjectById(pi, String(hit.ids[0]), hit.ids);
-                recordOk(type, `已删除第 ${pi + 1} 页第 ${act.paraIndex} 段`);
-                deletedById = true;
-              }
+          const readOnlyAllowed = [
+            "strip_signatures",
+            "set_read_only",
+            "set_view_options",
+            "find_text",
+            "clear_find",
+            "go_to_page",
+            "set_zoom",
+            "check_compliance",
+            "export_document"
+          ];
+          if ((this.lockedBySignature || this.readOnly) && !readOnlyAllowed.includes(type)) {
+            logs.push("当前文档处于只读/签章锁定状态，无法修改（可先剥离签章或退出只读）");
+            continue;
+          }
+          if (this.mode !== "edit" && ["replace_text", "style_text", "delete_paragraph", "format_paragraph", "normalize_gb9704", "append_paragraph", "insert_text_after", "insert_line", "insert_rect", "add_red_header", "add_footer_record", "redact_text", "delete_object", "update_object_geometry", "reorder_object", "append_table", "add_header_footer", "remove_header_footer", "add_page_numbers", "remove_page_numbers"].includes(type)) {
+            await this.setMode("edit");
+          }
+          if (type === "replace_text") {
+            const findStr = act.find || act.oldText || act.from || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "");
+            const repStr = act.replace != null ? act.replace : act.newText != null ? act.newText : act.to != null ? act.to : "";
+            if (!findStr) {
+              recordFail(type, "replace_text 缺少 find 参数，跳过");
+              continue;
             }
-          }
-          if (!deletedById && /^\d+$/.test(idClean)) {
-            for (let pi = 0; pi < this.session.pages.length; pi++) {
-              const parsed = await this._ensurePageParsed(pi);
-              if (!parsed) continue;
-              const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
-              const hit = blocks.find((b) => (b.ids || []).map(String).includes(idClean));
-              if (hit) {
-                setFocus(pi, hit.box ? { x: hit.box.x, y: hit.box.y, w: hit.box.w, h: 0 } : null);
-                await this.deleteObjectById(pi, idClean, hit.ids);
-                recordOk(type, `已删除段落 #${idClean}`);
-                deletedById = true;
-                break;
-              }
-            }
-          }
-          if (!deletedById && targetText) {
-            const res = await this.replaceAllMatches(targetText, "", { fuzzySpace: true });
+            const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+            const res = await this.replaceAllMatches(String(findStr), String(repStr), { fuzzySpace: true, ...scope });
             recordIdMap(res.idMap);
             if (res.replaced > 0) {
-              if (res.firstHit) setFocus(res.firstHit.pageIndex, { x: res.firstHit.box.x, y: res.firstHit.box.y, w: res.firstHit.box.w, h: 0 });
-              recordOk(type, `已删除段落「${targetText}」`);
+              if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
+              recordOk(type, repStr === "" ? `已删除「${findStr}」（共 ${res.replaced} 处）` : `替换「${findStr}」→「${repStr}」（共 ${res.replaced} 处）`);
             } else {
-              recordFail(type, `未在页面找到「${targetText}」（未删除）`);
+              recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${findStr}」（未修改）`);
             }
-          } else if (!deletedById) {
-            recordFail(type, "未找到要删除的目标段落");
-          }
-        } else if (type === "add_watermark") {
-          const prev = this._lastWatermarkConfig || {};
-          const wmText = act.text || act.content || prev.text || "内部资料 · 请勿外传";
-          const parsedWmSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, true);
-          const explicitPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
-          let nextScope;
-          let nextPages;
-          if (explicitPages) {
-            nextScope = "custom";
-            nextPages = explicitPages;
-          } else if (act.scope && act.scope !== "custom") {
-            nextScope = act.scope;
-            nextPages = "";
-          } else {
-            nextScope = prev.scope || "all";
-            nextPages = prev.pages || "";
-          }
-          let wmOpacity = act.opacity != null && Number.isFinite(Number(act.opacity)) ? Number(act.opacity) : prev.opacity != null ? prev.opacity : 0.28;
-          if (wmOpacity > 1) wmOpacity = Math.min(1, wmOpacity / 100);
-          const wmIds = await this.addWatermarkAnnot({
-            text: wmText,
-            fontName: act.fontName || act.font || prev.fontName || "SimHei",
-            size: parsedWmSz != null ? parsedWmSz : prev.size || 14,
-            bold: act.bold != null ? act.bold !== false : prev.bold !== void 0 ? prev.bold : true,
-            italic: act.italic != null ? Boolean(act.italic) : Boolean(prev.italic),
-            underline: act.underline != null ? Boolean(act.underline) : Boolean(prev.underline),
-            color: act.color || prev.color || "#64748b",
-            angle: act.angle != null && Number.isFinite(Number(act.angle)) ? Number(act.angle) : prev.angle != null ? prev.angle : -45,
-            opacity: wmOpacity,
-            vAlign: act.vAlign || prev.vAlign || "middle",
-            hAlign: act.hAlign || prev.hAlign || "center",
-            scope: nextScope,
-            pages: nextPages,
-            append: Boolean(act.append)
-          }, !act.append);
-          if (wmIds && wmIds.length) {
-            setFocus(firstPageIdxFromScope(nextScope, nextPages), 110);
-            recordOk(type, `已设置水印「${wmText}」${nextScope === "custom" && nextPages ? `（第 ${nextPages} 页）` : ""}`);
-          } else {
-            recordFail(type, "add_watermark 未匹配到有效页面（未添加）");
-          }
-        } else if (type === "remove_watermark") {
-          const delPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
-          const delScope = delPages ? "custom" : act.scope || "all";
-          await this.removeWatermarks({ scope: delScope, pages: delPages });
-          if (delScope === "all") this._lastWatermarkConfig = null;
-          logs.push(delScope === "custom" ? `已清除第 ${delPages} 页水印` : "已清除水印");
-          executed++;
-        } else if (type === "add_header_footer") {
-          const prev = this._lastHeaderFooterConfig || {};
-          const hfPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : act.scope && act.scope !== "custom" ? "" : prev.pages || "";
-          const hfScope = hfPages ? "custom" : act.scope || prev.scope || "all";
-          const hfSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
-          const hdrObj = act.header && typeof act.header === "object" ? act.header : null;
-          const ftrObj = act.footer && typeof act.footer === "object" ? act.footer : null;
-          const hdrStr = typeof act.header === "string" ? act.header : typeof act.headerText === "string" ? act.headerText : null;
-          const ftrStr = typeof act.footer === "string" ? act.footer : typeof act.footerText === "string" ? act.footerText : null;
-          let hLeft = act.headerLeft != null ? act.headerLeft : hdrObj && hdrObj.left != null ? hdrObj.left : prev.headerLeft || "";
-          let hCenter = act.headerCenter != null ? act.headerCenter : hdrObj && hdrObj.center != null ? hdrObj.center : hdrStr != null ? hdrStr : prev.headerCenter || "";
-          let hRight = act.headerRight != null ? act.headerRight : hdrObj && hdrObj.right != null ? hdrObj.right : prev.headerRight || "";
-          let fLeft = act.footerLeft != null ? act.footerLeft : ftrObj && ftrObj.left != null ? ftrObj.left : prev.footerLeft || "";
-          let fCenter = act.footerCenter != null ? act.footerCenter : ftrObj && ftrObj.center != null ? ftrObj.center : ftrStr != null ? ftrStr : prev.footerCenter || "";
-          let fRight = act.footerRight != null ? act.footerRight : ftrObj && ftrObj.right != null ? ftrObj.right : prev.footerRight || "";
-          if (!String(hLeft || hCenter || hRight || fLeft || fCenter || fRight).trim()) {
-            const fallbackTxt = String(act.text || act.content || "").trim();
-            if (fallbackTxt) hCenter = fallbackTxt;
-          }
-          const hfIds = await this.addHeaderFooter({
-            headerLeft: hLeft,
-            headerCenter: hCenter,
-            headerRight: hRight,
-            footerLeft: fLeft,
-            footerCenter: fCenter,
-            footerRight: fRight,
-            fontName: act.fontName || prev.fontName || "SimSun",
-            size: hfSz != null ? hfSz : prev.size || 3.2,
-            bold: act.bold != null ? Boolean(act.bold) : Boolean(prev.bold),
-            italic: act.italic != null ? Boolean(act.italic) : Boolean(prev.italic),
-            underline: act.underline != null ? Boolean(act.underline) : Boolean(prev.underline),
-            color: act.color || prev.color || "#475569",
-            marginTop: act.marginTop != null ? Number(act.marginTop) : prev.marginTop,
-            marginBottom: act.marginBottom != null ? Number(act.marginBottom) : prev.marginBottom,
-            marginLeft: act.marginLeft != null ? Number(act.marginLeft) : prev.marginLeft,
-            marginRight: act.marginRight != null ? Number(act.marginRight) : prev.marginRight,
-            scope: hfScope,
-            pages: hfPages
-          }, true);
-          if (hfIds && hfIds.length) {
-            const hasHdr = Boolean(String(hLeft || hCenter || hRight).trim());
-            setFocus(firstPageIdxFromScope(hfScope, hfPages), hasHdr ? 10 : 275);
-            recordOk(type, hfScope === "custom" && hfPages ? `已更新第 ${hfPages} 页页眉页脚` : "已更新页眉页脚");
-          } else {
-            recordFail(type, "add_header_footer 缺少页眉或页脚文字内容（未添加，请传入 headerCenter/footerCenter 等文字）");
-          }
-        } else if (type === "remove_header_footer") {
-          const delPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
-          const delScope = delPages ? "custom" : act.scope || "all";
-          await this.removeHeaderFooter({ scope: delScope, pages: delPages });
-          if (delScope === "all") this._lastHeaderFooterConfig = null;
-          logs.push(delScope === "custom" ? `已删除第 ${delPages} 页页眉页脚` : "已删除页眉页脚");
-          executed++;
-        } else if (type === "add_page_numbers") {
-          const prev = this._lastPageNumberConfig || {};
-          const fmtStr = act.format || prev.format || "page-n-of-total";
-          const pnPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : act.scope && act.scope !== "custom" ? "" : prev.pages || "";
-          const pnScope = pnPages ? "custom" : act.scope || prev.scope || "all";
-          const pnSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
-          const posStr = String(act.position || `${prev.vPos || "bottom"}-${prev.hAlign || "center"}`).toLowerCase();
-          const vPos = posStr.startsWith("top") ? "top" : "bottom";
-          const hAlign = posStr.endsWith("left") ? "left" : posStr.endsWith("right") ? "right" : "center";
-          const startNumber = act.startNumber != null ? Math.max(1, Number(act.startNumber) || 1) : act.startNum != null ? Math.max(1, Number(act.startNum) || 1) : prev.startNumber || 1;
-          const skipFirst = act.skipFirst != null ? Boolean(act.skipFirst) : act.skipFirstPage != null ? Boolean(act.skipFirstPage) : Boolean(prev.skipFirst);
-          const pnIds = await this.addPageNumbers({
-            format: fmtStr,
-            vPos,
-            hAlign,
-            fontName: act.fontName || prev.fontName || "SimSun",
-            size: pnSz != null ? pnSz : prev.size || 3.2,
-            bold: act.bold != null ? Boolean(act.bold) : Boolean(prev.bold),
-            color: act.color || prev.color || "#475569",
-            startNumber,
-            skipFirst,
-            scope: pnScope,
-            pages: pnPages
-          }, true);
-          if (pnIds && pnIds.length) {
-            setFocus(firstPageIdxFromScope(pnScope, pnPages), vPos === "top" ? 10 : 275);
-            recordOk(type, `已设置页码（${fmtStr}）`);
-          } else {
-            recordFail(type, "add_page_numbers 未匹配到有效页码（未设置）");
-          }
-        } else if (type === "remove_page_numbers") {
-          const delPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
-          const delScope = delPages ? "custom" : act.scope || "all";
-          await this.removePageNumbers({ scope: delScope, pages: delPages });
-          if (delScope === "all") this._lastPageNumberConfig = null;
-          logs.push(delScope === "custom" ? `已删除第 ${delPages} 页页码` : "已删除页码");
-          executed++;
-        } else if (type === "format_paragraph") {
-          const parsedSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
-          const fmtPageIdx = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : void 0;
-          const resolvedTarget = resolveTargetId(act.target || act.find || act.text || "");
-          const rawIndent = act.firstLineIndentChars != null ? act.firstLineIndentChars : act.firstLineIndent != null ? act.firstLineIndent : act.indent;
-          const res = await this.formatParagraphs({
-            pageIndex: fmtPageIdx,
-            paraIndex: act.paraIndex != null && Number(act.paraIndex) >= 1 ? Number(act.paraIndex) : void 0,
-            target: resolvedTarget,
-            firstLineIndentChars: rawIndent != null ? Number(rawIndent) : void 0,
-            lineHeight: act.lineHeight != null ? Number(act.lineHeight) : void 0,
-            align: act.align || void 0,
-            fontName: act.fontName || act.font || void 0,
-            size: parsedSz,
-            bold: act.bold != null ? Boolean(act.bold) : void 0,
-            italic: act.italic != null ? Boolean(act.italic) : void 0,
-            color: act.color || void 0,
-            x: act.x != null ? Number(act.x) : void 0,
-            y: act.y != null ? Number(act.y) : void 0,
-            w: act.w != null ? Number(act.w) : void 0,
-            alignTo: act.alignTo || void 0,
-            edge: act.edge || void 0,
-            matchWidth: act.matchWidth != null ? Boolean(act.matchWidth) : void 0,
-            flowMode: ["parallel", "above", "below"].includes(act.flowMode) ? act.flowMode : void 0
-          });
-          recordIdMap(res.idMap);
-          if (res.count > 0) {
-            if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
-            const parts = [];
-            if (act.alignTo) {
-              const refLabel = act.alignTo === "prev" ? "前一段" : act.alignTo === "next" ? "后一段" : "目标段";
-              const edgeLabel = act.edge === "right" ? "右对齐" : act.edge === "center" ? "居中对齐" : act.edge === "width" ? "等宽对齐" : "左对齐";
-              parts.push(`与${refLabel}${edgeLabel}`);
+          } else if (type === "style_text") {
+            const findStr = String(act.find || act.text || act.target || "").trim();
+            if (!findStr) {
+              recordFail(type, "style_text 缺少 find 参数，跳过");
+              continue;
             }
-            if (act.matchWidth && act.edge !== "width") parts.push("宽度一致");
-            if (act.x != null) parts.push(`左位置 ${act.x}mm`);
-            if (act.w != null) parts.push(`宽度 ${act.w}mm`);
-            if (act.firstLineIndentChars != null) parts.push(`首行缩进 ${act.firstLineIndentChars} 字符`);
-            if (act.lineHeight != null) parts.push(`行高 ${act.lineHeight} 倍`);
-            if (act.align) parts.push(`对齐 ${act.align}`);
-            if (act.fontName) parts.push(`字体 ${act.fontName}`);
-            if (parsedSz != null) parts.push(`字号 ${parsedSz}mm`);
-            if (act.bold != null) parts.push(act.bold ? "加粗" : "取消加粗");
-            if (act.italic != null) parts.push(act.italic ? "斜体" : "取消斜体");
-            if (act.color) parts.push(`颜色 ${act.color}`);
-            if (["parallel", "above", "below"].includes(act.flowMode)) {
-              parts.push(act.flowMode === "above" ? "置于上方" : act.flowMode === "below" ? "置于下方" : "平行排版");
+            const patch = {};
+            if (act.bold != null) patch.bold = Boolean(act.bold);
+            if (act.italic != null) patch.italic = Boolean(act.italic);
+            if (act.color) patch.color = String(act.color);
+            if (act.fontName || act.font) patch.fontName = String(act.fontName || act.font);
+            const parsedSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
+            if (parsedSz != null) patch.size = parsedSz;
+            const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+            const res = await this.styleTextMatches(findStr, patch, { pageIndex: scope.pageIndex, targetId: scope.targetId });
+            recordIdMap(res.idMap);
+            if (res.styled > 0) {
+              if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
+              recordOk(type, `已为「${findStr}」设置局部样式（共 ${res.styled} 处）`);
+            } else {
+              recordFail(type, `未在页面找到「${findStr}」（未设置局部样式）`);
             }
-            recordOk(type, `已格式化 ${res.count} 个段落${parts.length ? "（" + parts.join("、") + "）" : ""}`);
-          } else {
-            recordFail(type, `未找到要格式化的目标段落「${resolvedTarget || act.paraIndex || ""}」（未修改）`);
-          }
-        } else if (type === "insert_text_after") {
-          const rawTextVal = act.text || act.content || act.newText || act.value || "";
-          const rawParaText = String(rawTextVal).replace(/\r\n?/g, "\n");
-          const subParas = rawParaText.split("\n").map((s) => s.trim()).filter(Boolean);
-          if (!subParas.length) {
-            recordFail(type, "insert_text_after 缺少 text 内容参数，跳过");
-            continue;
-          }
-          const targetRaw = resolveTargetId(act.target || act.after || act.find || "");
-          let targetPi = this.pageIndex || 0;
-          let insertX = 28;
-          let insertY = 60;
-          let boxW = 156;
-          let targetBottomY = 0;
-          let refBlk = null;
-          if (targetRaw) {
-            const idClean = targetRaw.replace(/^#/, "");
-            const isIdQuery = /^\d+$/.test(idClean);
-            const normS = (s) => String(s || "").replace(/\s+/g, "").toLowerCase();
-            const nt = normS(targetRaw);
-            outer: for (let pi = 0; pi < this.session.pages.length; pi++) {
+          } else if (type === "delete_paragraph") {
+            const rawTarget = String(act.text || act.find || act.target || act.id || "").trim();
+            const targetText = resolveTargetId(rawTarget);
+            if (!targetText && act.paraIndex == null) {
+              recordFail(type, "delete_paragraph 缺少 target/paraIndex 参数，跳过");
+              continue;
+            }
+            const idClean = targetText.replace(/^#/, "");
+            let deletedById = false;
+            if (act.paraIndex != null && Number(act.paraIndex) >= 1) {
+              const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
               const parsed = await this._ensurePageParsed(pi);
-              if (!parsed) continue;
-              const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => (a.box?.y || 0) - (b.box?.y || 0));
-              for (const blk of blocks) {
-                if (isIdQuery && (blk.ids || []).map(String).includes(idClean)) {
-                  targetPi = pi;
-                  refBlk = blk;
-                  break outer;
-                }
-                const full = (blk.lines || []).map((ln) => (ln.runs || []).map((r) => r.text || "").join("")).join("");
-                if (full.includes(targetRaw) || nt && normS(full).includes(nt)) {
-                  targetPi = pi;
-                  refBlk = blk;
-                  break outer;
+              if (parsed) {
+                const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => Math.abs((a.box?.y || 0) - (b.box?.y || 0)) > 2 ? (a.box?.y || 0) - (b.box?.y || 0) : (a.box?.x || 0) - (b.box?.x || 0));
+                const hit = blocks[Number(act.paraIndex) - 1];
+                if (hit && hit.ids && hit.ids.length) {
+                  setFocus(pi, hit.box ? { x: hit.box.x, y: hit.box.y, w: hit.box.w, h: 0 } : null);
+                  await this.deleteObjectById(pi, String(hit.ids[0]), hit.ids);
+                  recordOk(type, `已删除第 ${pi + 1} 页第 ${act.paraIndex} 段`);
+                  deletedById = true;
                 }
               }
             }
-          }
-          if (!refBlk) {
-            const parsedCur = await this._ensurePageParsed(targetPi);
-            if (parsedCur) {
-              const blocks = collectPageParagraphs(parsedCur, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => (a.box?.y || 0) - (b.box?.y || 0));
-              if (blocks.length) refBlk = blocks[blocks.length - 1];
+            if (!deletedById && /^\d+$/.test(idClean)) {
+              for (let pi = 0; pi < this.session.pages.length; pi++) {
+                const parsed = await this._ensurePageParsed(pi);
+                if (!parsed) continue;
+                const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+                const hit = blocks.find((b) => (b.ids || []).map(String).includes(idClean));
+                if (hit) {
+                  setFocus(pi, hit.box ? { x: hit.box.x, y: hit.box.y, w: hit.box.w, h: 0 } : null);
+                  await this.deleteObjectById(pi, idClean, hit.ids);
+                  recordOk(type, `已删除段落 #${idClean}`);
+                  deletedById = true;
+                  break;
+                }
+              }
             }
-          }
-          const refRun = refBlk && refBlk.lines && refBlk.lines[0] && refBlk.lines[0].runs && refBlk.lines[0].runs[0];
-          const slotTarget = this.pageSlots[targetPi] || this.pageSlots[0];
-          const pageW = slotTarget && slotTarget.box && slotTarget.box.w || 210;
-          const pageH = slotTarget && slotTarget.box && slotTarget.box.h || 297;
-          insertX = act.x != null ? Number(act.x) : 28;
-          boxW = act.w != null ? Number(act.w) : Math.max(80, pageW - insertX - 26);
-          if (refBlk && refBlk.box) {
-            targetBottomY = refBlk.box.y + refBlk.box.h;
-            insertY = targetBottomY + Math.max(4.5, (refRun && refRun.size || refBlk && refBlk.size || 4.2) * 1);
-          }
-          const inheritedFont = refRun && (refRun.forceFontName || refRun.fontName) || refBlk && refBlk.fontName || "FangSong";
-          const inheritedSize = refRun && refRun.size || refBlk && refBlk.size || 5.64;
-          const fontName = act.fontName || act.font || inheritedFont;
-          const sz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false) || inheritedSize;
-          const color = act.color || "#000000";
-          const rawInd = act.firstLineIndentChars != null ? act.firstLineIndentChars : act.firstLineIndent != null ? act.firstLineIndent : act.indent;
-          const indentChars = rawInd != null ? Math.max(0, Number(rawInd) || 0) : 0;
-          const lh = Number(act.lineHeight) > 0 ? Number(act.lineHeight) : 1.5;
-          const estStep = sz * lh;
-          const estSubHeights = subParas.map((txt) => {
-            const charsPerLine = Math.max(6, Math.floor((boxW - indentChars * sz) / sz));
-            const lines = Math.max(1, Math.ceil(txt.length / charsPerLine));
-            return lines * estStep;
-          });
-          const totalInsertH = estSubHeights.reduce((a, b) => a + b + 2.5, 0) + 4;
-          const parsedTarget = await this._ensurePageParsed(targetPi);
-          if (parsedTarget && targetBottomY > 0) {
-            const existingBlocks = collectPageParagraphs(parsedTarget, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
-            const shiftedIds = /* @__PURE__ */ new Set();
-            for (const eb of existingBlocks) {
-              if (!eb.box || eb.rotationDeg) continue;
-              const ebTxt = (eb.lines || []).map((ln) => (ln.runs || []).map((r) => r.text || "").join("")).join("").trim();
-              if (eb.box.y >= pageH - 34 && /^[\s—\-–\d页共第/]+$/.test(ebTxt)) continue;
-              if (eb.box.y >= targetBottomY - 1) {
-                for (const id of eb.ids || []) {
-                  if (!shiftedIds.has(String(id))) {
-                    shiftedIds.add(String(id));
-                    await this.session.shiftObjectY(targetPi, String(id), totalInsertH);
+            if (!deletedById && targetText) {
+              const res = await this.replaceAllMatches(targetText, "", { fuzzySpace: true });
+              recordIdMap(res.idMap);
+              if (res.replaced > 0) {
+                if (res.firstHit) setFocus(res.firstHit.pageIndex, { x: res.firstHit.box.x, y: res.firstHit.box.y, w: res.firstHit.box.w, h: 0 });
+                recordOk(type, `已删除段落「${targetText}」`);
+              } else {
+                recordFail(type, `未在页面找到「${targetText}」（未删除）`);
+              }
+            } else if (!deletedById) {
+              recordFail(type, "未找到要删除的目标段落");
+            }
+          } else if (type === "add_watermark") {
+            const prev = this._lastWatermarkConfig || {};
+            const wmText = act.text || act.content || prev.text || "内部资料 · 请勿外传";
+            const parsedWmSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, true);
+            const explicitPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
+            let nextScope;
+            let nextPages;
+            if (explicitPages) {
+              nextScope = "custom";
+              nextPages = explicitPages;
+            } else if (act.scope && act.scope !== "custom") {
+              nextScope = act.scope;
+              nextPages = "";
+            } else {
+              nextScope = prev.scope || "all";
+              nextPages = prev.pages || "";
+            }
+            let wmOpacity = act.opacity != null && Number.isFinite(Number(act.opacity)) ? Number(act.opacity) : prev.opacity != null ? prev.opacity : 0.28;
+            if (wmOpacity > 1) wmOpacity = Math.min(1, wmOpacity / 100);
+            const wmIds = await this.addWatermarkAnnot({
+              text: wmText,
+              fontName: act.fontName || act.font || prev.fontName || "SimHei",
+              size: parsedWmSz != null ? parsedWmSz : prev.size || 14,
+              bold: act.bold != null ? act.bold !== false : prev.bold !== void 0 ? prev.bold : true,
+              italic: act.italic != null ? Boolean(act.italic) : Boolean(prev.italic),
+              underline: act.underline != null ? Boolean(act.underline) : Boolean(prev.underline),
+              color: act.color || prev.color || "#64748b",
+              angle: act.angle != null && Number.isFinite(Number(act.angle)) ? Number(act.angle) : prev.angle != null ? prev.angle : -45,
+              opacity: wmOpacity,
+              vAlign: act.vAlign || prev.vAlign || "middle",
+              hAlign: act.hAlign || prev.hAlign || "center",
+              scope: nextScope,
+              pages: nextPages,
+              append: Boolean(act.append)
+            }, !act.append);
+            if (wmIds && wmIds.length) {
+              setFocus(firstPageIdxFromScope(nextScope, nextPages), 110);
+              recordOk(type, `已设置水印「${wmText}」${nextScope === "custom" && nextPages ? `（第 ${nextPages} 页）` : ""}`);
+            } else {
+              recordFail(type, "add_watermark 未匹配到有效页面（未添加）");
+            }
+          } else if (type === "remove_watermark") {
+            const delPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
+            const delScope = delPages ? "custom" : act.scope || "all";
+            await this.removeWatermarks({ scope: delScope, pages: delPages });
+            if (delScope === "all") this._lastWatermarkConfig = null;
+            logs.push(delScope === "custom" ? `已清除第 ${delPages} 页水印` : "已清除水印");
+            executed++;
+          } else if (type === "add_header_footer") {
+            const prev = this._lastHeaderFooterConfig || {};
+            const hfPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : act.scope && act.scope !== "custom" ? "" : prev.pages || "";
+            const hfScope = hfPages ? "custom" : act.scope || prev.scope || "all";
+            const hfSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
+            const hdrObj = act.header && typeof act.header === "object" ? act.header : null;
+            const ftrObj = act.footer && typeof act.footer === "object" ? act.footer : null;
+            const hdrStr = typeof act.header === "string" ? act.header : typeof act.headerText === "string" ? act.headerText : null;
+            const ftrStr = typeof act.footer === "string" ? act.footer : typeof act.footerText === "string" ? act.footerText : null;
+            let hLeft = act.headerLeft != null ? act.headerLeft : hdrObj && hdrObj.left != null ? hdrObj.left : prev.headerLeft || "";
+            let hCenter = act.headerCenter != null ? act.headerCenter : hdrObj && hdrObj.center != null ? hdrObj.center : hdrStr != null ? hdrStr : prev.headerCenter || "";
+            let hRight = act.headerRight != null ? act.headerRight : hdrObj && hdrObj.right != null ? hdrObj.right : prev.headerRight || "";
+            let fLeft = act.footerLeft != null ? act.footerLeft : ftrObj && ftrObj.left != null ? ftrObj.left : prev.footerLeft || "";
+            let fCenter = act.footerCenter != null ? act.footerCenter : ftrObj && ftrObj.center != null ? ftrObj.center : ftrStr != null ? ftrStr : prev.footerCenter || "";
+            let fRight = act.footerRight != null ? act.footerRight : ftrObj && ftrObj.right != null ? ftrObj.right : prev.footerRight || "";
+            if (!String(hLeft || hCenter || hRight || fLeft || fCenter || fRight).trim()) {
+              const fallbackTxt = String(act.text || act.content || "").trim();
+              if (fallbackTxt) hCenter = fallbackTxt;
+            }
+            const hfIds = await this.addHeaderFooter({
+              headerLeft: hLeft,
+              headerCenter: hCenter,
+              headerRight: hRight,
+              footerLeft: fLeft,
+              footerCenter: fCenter,
+              footerRight: fRight,
+              fontName: act.fontName || prev.fontName || "SimSun",
+              size: hfSz != null ? hfSz : prev.size || 3.2,
+              bold: act.bold != null ? Boolean(act.bold) : Boolean(prev.bold),
+              italic: act.italic != null ? Boolean(act.italic) : Boolean(prev.italic),
+              underline: act.underline != null ? Boolean(act.underline) : Boolean(prev.underline),
+              color: act.color || prev.color || "#475569",
+              marginTop: act.marginTop != null ? Number(act.marginTop) : prev.marginTop,
+              marginBottom: act.marginBottom != null ? Number(act.marginBottom) : prev.marginBottom,
+              marginLeft: act.marginLeft != null ? Number(act.marginLeft) : prev.marginLeft,
+              marginRight: act.marginRight != null ? Number(act.marginRight) : prev.marginRight,
+              scope: hfScope,
+              pages: hfPages
+            }, true);
+            if (hfIds && hfIds.length) {
+              const hasHdr = Boolean(String(hLeft || hCenter || hRight).trim());
+              setFocus(firstPageIdxFromScope(hfScope, hfPages), hasHdr ? 10 : 275);
+              recordOk(type, hfScope === "custom" && hfPages ? `已更新第 ${hfPages} 页页眉页脚` : "已更新页眉页脚");
+            } else {
+              recordFail(type, "add_header_footer 缺少页眉或页脚文字内容（未添加，请传入 headerCenter/footerCenter 等文字）");
+            }
+          } else if (type === "remove_header_footer") {
+            const delPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
+            const delScope = delPages ? "custom" : act.scope || "all";
+            await this.removeHeaderFooter({ scope: delScope, pages: delPages });
+            if (delScope === "all") this._lastHeaderFooterConfig = null;
+            logs.push(delScope === "custom" ? `已删除第 ${delPages} 页页眉页脚` : "已删除页眉页脚");
+            executed++;
+          } else if (type === "add_page_numbers") {
+            const prev = this._lastPageNumberConfig || {};
+            const fmtStr = act.format || prev.format || "page-n-of-total";
+            const pnPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : act.scope && act.scope !== "custom" ? "" : prev.pages || "";
+            const pnScope = pnPages ? "custom" : act.scope || prev.scope || "all";
+            const pnSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
+            const posStr = String(act.position || `${prev.vPos || "bottom"}-${prev.hAlign || "center"}`).toLowerCase();
+            const vPos = posStr.startsWith("top") ? "top" : "bottom";
+            const hAlign = posStr.endsWith("left") ? "left" : posStr.endsWith("right") ? "right" : "center";
+            const startNumber = act.startNumber != null ? Math.max(1, Number(act.startNumber) || 1) : act.startNum != null ? Math.max(1, Number(act.startNum) || 1) : prev.startNumber || 1;
+            const skipFirst = act.skipFirst != null ? Boolean(act.skipFirst) : act.skipFirstPage != null ? Boolean(act.skipFirstPage) : Boolean(prev.skipFirst);
+            const pnIds = await this.addPageNumbers({
+              format: fmtStr,
+              vPos,
+              hAlign,
+              fontName: act.fontName || prev.fontName || "SimSun",
+              size: pnSz != null ? pnSz : prev.size || 3.2,
+              bold: act.bold != null ? Boolean(act.bold) : Boolean(prev.bold),
+              color: act.color || prev.color || "#475569",
+              startNumber,
+              skipFirst,
+              scope: pnScope,
+              pages: pnPages
+            }, true);
+            if (pnIds && pnIds.length) {
+              setFocus(firstPageIdxFromScope(pnScope, pnPages), vPos === "top" ? 10 : 275);
+              recordOk(type, `已设置页码（${fmtStr}）`);
+            } else {
+              recordFail(type, "add_page_numbers 未匹配到有效页码（未设置）");
+            }
+          } else if (type === "remove_page_numbers") {
+            const delPages = act.pages != null && String(act.pages).trim() !== "" ? Array.isArray(act.pages) ? act.pages.join(",") : String(act.pages).trim() : act.page != null && Number(act.page) >= 1 ? String(act.page) : "";
+            const delScope = delPages ? "custom" : act.scope || "all";
+            await this.removePageNumbers({ scope: delScope, pages: delPages });
+            if (delScope === "all") this._lastPageNumberConfig = null;
+            logs.push(delScope === "custom" ? `已删除第 ${delPages} 页页码` : "已删除页码");
+            executed++;
+          } else if (type === "format_paragraph") {
+            const parsedSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
+            const fmtPageIdx = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : void 0;
+            const resolvedTarget = resolveTargetId(act.target || act.find || act.text || "");
+            const rawIndent = act.firstLineIndentChars != null ? act.firstLineIndentChars : act.firstLineIndent != null ? act.firstLineIndent : act.indent;
+            const res = await this.formatParagraphs({
+              pageIndex: fmtPageIdx,
+              paraIndex: act.paraIndex != null && Number(act.paraIndex) >= 1 ? Number(act.paraIndex) : void 0,
+              target: resolvedTarget,
+              firstLineIndentChars: rawIndent != null ? Number(rawIndent) : void 0,
+              lineHeight: act.lineHeight != null ? Number(act.lineHeight) : void 0,
+              align: act.align || void 0,
+              fontName: act.fontName || act.font || void 0,
+              size: parsedSz,
+              bold: act.bold != null ? Boolean(act.bold) : void 0,
+              italic: act.italic != null ? Boolean(act.italic) : void 0,
+              color: act.color || void 0,
+              x: act.x != null ? Number(act.x) : void 0,
+              y: act.y != null ? Number(act.y) : void 0,
+              w: act.w != null ? Number(act.w) : void 0,
+              alignTo: act.alignTo || void 0,
+              edge: act.edge || void 0,
+              matchWidth: act.matchWidth != null ? Boolean(act.matchWidth) : void 0,
+              flowMode: ["parallel", "above", "below"].includes(act.flowMode) ? act.flowMode : void 0
+            });
+            recordIdMap(res.idMap);
+            if (res.count > 0) {
+              if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
+              const parts = [];
+              if (act.alignTo) {
+                const refLabel = act.alignTo === "prev" ? "前一段" : act.alignTo === "next" ? "后一段" : "目标段";
+                const edgeLabel = act.edge === "right" ? "右对齐" : act.edge === "center" ? "居中对齐" : act.edge === "width" ? "等宽对齐" : "左对齐";
+                parts.push(`与${refLabel}${edgeLabel}`);
+              }
+              if (act.matchWidth && act.edge !== "width") parts.push("宽度一致");
+              if (act.x != null) parts.push(`左位置 ${act.x}mm`);
+              if (act.w != null) parts.push(`宽度 ${act.w}mm`);
+              if (act.firstLineIndentChars != null) parts.push(`首行缩进 ${act.firstLineIndentChars} 字符`);
+              if (act.lineHeight != null) parts.push(`行高 ${act.lineHeight} 倍`);
+              if (act.align) parts.push(`对齐 ${act.align}`);
+              if (act.fontName) parts.push(`字体 ${act.fontName}`);
+              if (parsedSz != null) parts.push(`字号 ${parsedSz}mm`);
+              if (act.bold != null) parts.push(act.bold ? "加粗" : "取消加粗");
+              if (act.italic != null) parts.push(act.italic ? "斜体" : "取消斜体");
+              if (act.color) parts.push(`颜色 ${act.color}`);
+              if (["parallel", "above", "below"].includes(act.flowMode)) {
+                parts.push(act.flowMode === "above" ? "置于上方" : act.flowMode === "below" ? "置于下方" : "平行排版");
+              }
+              recordOk(type, `已格式化 ${res.count} 个段落${parts.length ? "（" + parts.join("、") + "）" : ""}`);
+            } else {
+              recordFail(type, `未找到要格式化的目标段落「${resolvedTarget || act.paraIndex || ""}」（未修改）`);
+            }
+          } else if (type === "insert_text_after") {
+            const rawTextVal = act.text || act.content || act.newText || act.value || "";
+            const rawParaText = String(rawTextVal).replace(/\r\n?/g, "\n");
+            const subParas = rawParaText.split("\n").map((s) => s.trim()).filter(Boolean);
+            if (!subParas.length) {
+              recordFail(type, "insert_text_after 缺少 text 内容参数，跳过");
+              continue;
+            }
+            const targetRaw = resolveTargetId(act.target || act.after || act.find || "");
+            let targetPi = this.pageIndex || 0;
+            let insertX = 28;
+            let insertY = 60;
+            let boxW = 156;
+            let targetBottomY = 0;
+            let refBlk = null;
+            if (targetRaw) {
+              const idClean = targetRaw.replace(/^#/, "");
+              const isIdQuery = /^\d+$/.test(idClean);
+              const normS = (s) => String(s || "").replace(/\s+/g, "").toLowerCase();
+              const nt = normS(targetRaw);
+              outer: for (let pi = 0; pi < this.session.pages.length; pi++) {
+                const parsed = await this._ensurePageParsed(pi);
+                if (!parsed) continue;
+                const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => (a.box?.y || 0) - (b.box?.y || 0));
+                for (const blk of blocks) {
+                  if (isIdQuery && (blk.ids || []).map(String).includes(idClean)) {
+                    targetPi = pi;
+                    refBlk = blk;
+                    break outer;
+                  }
+                  const full = (blk.lines || []).map((ln) => (ln.runs || []).map((r) => r.text || "").join("")).join("");
+                  if (full.includes(targetRaw) || nt && normS(full).includes(nt)) {
+                    targetPi = pi;
+                    refBlk = blk;
+                    break outer;
                   }
                 }
               }
             }
-          }
-          const newIds = [];
-          let curY = insertY;
-          for (let si = 0; si < subParas.length; si++) {
-            const cleanTxt = indentChars > 0 ? subParas[si].replace(/^[ \u3000]+/, "") : subParas[si];
-            const nid = await this.session.insertTextObject(targetPi, {
-              text: cleanTxt,
+            if (!refBlk) {
+              const parsedCur = await this._ensurePageParsed(targetPi);
+              if (parsedCur) {
+                const blocks = collectPageParagraphs(parsedCur, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => (a.box?.y || 0) - (b.box?.y || 0));
+                if (blocks.length) refBlk = blocks[blocks.length - 1];
+              }
+            }
+            const refRun = refBlk && refBlk.lines && refBlk.lines[0] && refBlk.lines[0].runs && refBlk.lines[0].runs[0];
+            const slotTarget = this.pageSlots[targetPi] || this.pageSlots[0];
+            const pageW = slotTarget && slotTarget.box && slotTarget.box.w || 210;
+            const pageH = slotTarget && slotTarget.box && slotTarget.box.h || 297;
+            insertX = act.x != null ? Number(act.x) : 28;
+            boxW = act.w != null ? Number(act.w) : Math.max(80, pageW - insertX - 26);
+            if (refBlk && refBlk.box) {
+              targetBottomY = refBlk.box.y + refBlk.box.h;
+              insertY = targetBottomY + Math.max(4.5, (refRun && refRun.size || refBlk && refBlk.size || 4.2) * 1);
+            }
+            const inheritedFont = refRun && (refRun.forceFontName || refRun.fontName) || refBlk && refBlk.fontName || "FangSong";
+            const inheritedSize = refRun && refRun.size || refBlk && refBlk.size || 5.64;
+            const fontName = act.fontName || act.font || inheritedFont;
+            const sz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false) || inheritedSize;
+            const color = act.color || "#000000";
+            const rawInd = act.firstLineIndentChars != null ? act.firstLineIndentChars : act.firstLineIndent != null ? act.firstLineIndent : act.indent;
+            const indentChars = rawInd != null ? Math.max(0, Number(rawInd) || 0) : 0;
+            const lh = Number(act.lineHeight) > 0 ? Number(act.lineHeight) : 1.5;
+            const estStep = sz * lh;
+            const estSubHeights = subParas.map((txt) => {
+              const charsPerLine = Math.max(6, Math.floor((boxW - indentChars * sz) / sz));
+              const lines = Math.max(1, Math.ceil(txt.length / charsPerLine));
+              return lines * estStep;
+            });
+            const totalInsertH = estSubHeights.reduce((a, b) => a + b + 2.5, 0) + 4;
+            const parsedTarget = await this._ensurePageParsed(targetPi);
+            if (parsedTarget && targetBottomY > 0) {
+              const existingBlocks = collectPageParagraphs(parsedTarget, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+              const shiftedIds = /* @__PURE__ */ new Set();
+              for (const eb of existingBlocks) {
+                if (!eb.box || eb.rotationDeg) continue;
+                const ebTxt = (eb.lines || []).map((ln) => (ln.runs || []).map((r) => r.text || "").join("")).join("").trim();
+                if (eb.box.y >= pageH - 34 && /^[\s—\-–\d页共第/]+$/.test(ebTxt)) continue;
+                if (eb.box.y >= targetBottomY - 1) {
+                  for (const id of eb.ids || []) {
+                    if (!shiftedIds.has(String(id))) {
+                      shiftedIds.add(String(id));
+                      await this.session.shiftObjectY(targetPi, String(id), totalInsertH);
+                    }
+                  }
+                }
+              }
+            }
+            const newIds = [];
+            let curY = insertY;
+            for (let si = 0; si < subParas.length; si++) {
+              const cleanTxt = indentChars > 0 ? subParas[si].replace(/^[ \u3000]+/, "") : subParas[si];
+              const nid = await this.session.insertTextObject(targetPi, {
+                text: cleanTxt,
+                fontName,
+                size: sz,
+                color,
+                bold: Boolean(act.bold),
+                italic: Boolean(act.italic),
+                align: act.align || "left",
+                box: { x: insertX, y: curY, w: boxW, h: Math.max(10, estSubHeights[si]) }
+              });
+              newIds.push(String(nid));
+              curY += estSubHeights[si] + Math.max(4.5, sz * 1);
+            }
+            await this._reloadAndRenderPage(targetPi);
+            for (const nid of newIds) {
+              this.freeTextBoxIds.add(nid);
+              try {
+                await this.formatParagraphs({
+                  pageIndex: targetPi,
+                  objId: nid,
+                  w: boxW,
+                  firstLineIndentChars: indentChars > 0 ? indentChars : void 0,
+                  lineHeight: lh,
+                  align: act.align || void 0
+                });
+              } finally {
+                this.freeTextBoxIds.delete(nid);
+              }
+            }
+            setFocus(targetPi, { x: insertX, y: insertY, w: boxW, h: Math.max(12, totalInsertH - 4) });
+            logs.push(subParas.length > 1 ? `已在指定段落后插入 ${subParas.length} 个新段落` : "已在指定段落后插入新段落");
+            executed++;
+          } else if (type === "append_paragraph") {
+            const rawAppendTxt = act.text || act.content || act.newText || act.value || "";
+            if (!String(rawAppendTxt).trim()) {
+              recordFail(type, "append_paragraph 缺少 text 内容参数，跳过");
+              continue;
+            }
+            const defaultPi = Math.max(0, this.session.pages.length - 1);
+            const curPi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, defaultPi) : defaultPi;
+            let targetPi = curPi;
+            const parsed = await this._ensurePageParsed(curPi);
+            const slot = this.pageSlots[curPi] || this.pageSlots[0];
+            const bw = slot ? slot.box.w : 210;
+            const bh = slot ? slot.box.h : 297;
+            let maxY = 34;
+            let lastBlk = null;
+            if (parsed) {
+              const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => (a.box?.y || 0) - (b.box?.y || 0));
+              for (const b of blocks) {
+                if (b.box && b.box.y + b.box.h > maxY && b.box.y < bh - 34) {
+                  maxY = b.box.y + b.box.h;
+                  lastBlk = b;
+                }
+              }
+            }
+            const refRun = lastBlk && lastBlk.lines && lastBlk.lines[0] && lastBlk.lines[0].runs && lastBlk.lines[0].runs[0];
+            const fontName = act.fontName || act.font || refRun && (refRun.forceFontName || refRun.fontName) || lastBlk && lastBlk.fontName || "FangSong";
+            const inheritedSize = refRun && refRun.size || lastBlk && lastBlk.size || 5.64;
+            const sz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false) || inheritedSize;
+            const color = act.color || "#000000";
+            const rawInd = act.firstLineIndentChars != null ? act.firstLineIndentChars : act.firstLineIndent != null ? act.firstLineIndent : act.indent;
+            const indentChars = rawInd != null ? Math.max(0, Number(rawInd) || 0) : 0;
+            const lh = Number(act.lineHeight) > 0 ? Number(act.lineHeight) : 1.5;
+            let paraText = String(rawAppendTxt);
+            if (indentChars > 0) paraText = paraText.replace(/^[ \u3000]+/, "");
+            let targetY = maxY + Math.max(6.5, sz * 1.35);
+            const pageObjsForAppend = parsed ? await this.getPageObjects(targetPi) : [];
+            for (const po of pageObjsForAppend) {
+              if (po && po.type !== "text" && po.box && po.box.y < bh - 34 && po.box.y + po.box.h + 5 > targetY) {
+                targetY = po.box.y + po.box.h + 5;
+              }
+            }
+            if (targetY > bh - 45) {
+              await this.addBlankPage();
+              targetPi = this.pageIndex;
+              targetY = 37;
+            }
+            const insertX = act.x != null ? Number(act.x) : 28;
+            const boxW = act.w != null ? Number(act.w) : Math.max(80, bw - insertX - 26);
+            const newId = await this.session.insertTextObject(targetPi, {
+              text: paraText,
               fontName,
               size: sz,
               color,
               bold: Boolean(act.bold),
               italic: Boolean(act.italic),
               align: act.align || "left",
-              box: { x: insertX, y: curY, w: boxW, h: Math.max(10, estSubHeights[si]) }
+              box: { x: insertX, y: targetY, w: boxW, h: Math.max(12, sz * lh) }
             });
-            newIds.push(String(nid));
-            curY += estSubHeights[si] + Math.max(4.5, sz * 1);
-          }
-          await this._reloadAndRenderPage(targetPi);
-          for (const nid of newIds) {
-            this.freeTextBoxIds.add(nid);
+            await this._reloadAndRenderPage(targetPi);
+            this.freeTextBoxIds.add(String(newId));
             try {
               await this.formatParagraphs({
                 pageIndex: targetPi,
-                objId: nid,
+                objId: String(newId),
                 w: boxW,
                 firstLineIndentChars: indentChars > 0 ? indentChars : void 0,
                 lineHeight: lh,
                 align: act.align || void 0
               });
             } finally {
-              this.freeTextBoxIds.delete(nid);
+              this.freeTextBoxIds.delete(String(newId));
             }
-          }
-          setFocus(targetPi, { x: insertX, y: insertY, w: boxW, h: Math.max(12, totalInsertH - 4) });
-          logs.push(subParas.length > 1 ? `已在指定段落后插入 ${subParas.length} 个新段落` : "已在指定段落后插入新段落");
-          executed++;
-        } else if (type === "append_paragraph") {
-          const rawAppendTxt = act.text || act.content || act.newText || act.value || "";
-          if (!String(rawAppendTxt).trim()) {
-            recordFail(type, "append_paragraph 缺少 text 内容参数，跳过");
-            continue;
-          }
-          const defaultPi = Math.max(0, this.session.pages.length - 1);
-          const curPi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, defaultPi) : defaultPi;
-          let targetPi = curPi;
-          const parsed = await this._ensurePageParsed(curPi);
-          const slot = this.pageSlots[curPi] || this.pageSlots[0];
-          const bw = slot ? slot.box.w : 210;
-          const bh = slot ? slot.box.h : 297;
-          let maxY = 34;
-          let lastBlk = null;
-          if (parsed) {
-            const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => (a.box?.y || 0) - (b.box?.y || 0));
-            for (const b of blocks) {
-              if (b.box && b.box.y + b.box.h > maxY && b.box.y < bh - 34) {
-                maxY = b.box.y + b.box.h;
-                lastBlk = b;
-              }
-            }
-          }
-          const refRun = lastBlk && lastBlk.lines && lastBlk.lines[0] && lastBlk.lines[0].runs && lastBlk.lines[0].runs[0];
-          const fontName = act.fontName || act.font || refRun && (refRun.forceFontName || refRun.fontName) || lastBlk && lastBlk.fontName || "FangSong";
-          const inheritedSize = refRun && refRun.size || lastBlk && lastBlk.size || 5.64;
-          const sz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false) || inheritedSize;
-          const color = act.color || "#000000";
-          const rawInd = act.firstLineIndentChars != null ? act.firstLineIndentChars : act.firstLineIndent != null ? act.firstLineIndent : act.indent;
-          const indentChars = rawInd != null ? Math.max(0, Number(rawInd) || 0) : 0;
-          const lh = Number(act.lineHeight) > 0 ? Number(act.lineHeight) : 1.5;
-          let paraText = String(rawAppendTxt);
-          if (indentChars > 0) paraText = paraText.replace(/^[ \u3000]+/, "");
-          let targetY = maxY + Math.max(6.5, sz * 1.35);
-          const pageObjsForAppend = parsed ? await this.getPageObjects(targetPi) : [];
-          for (const po of pageObjsForAppend) {
-            if (po && po.type !== "text" && po.box && po.box.y < bh - 34 && po.box.y + po.box.h + 5 > targetY) {
-              targetY = po.box.y + po.box.h + 5;
-            }
-          }
-          if (targetY > bh - 45) {
-            await this.addBlankPage();
-            targetPi = this.pageIndex;
-            targetY = 37;
-          }
-          const insertX = act.x != null ? Number(act.x) : 28;
-          const boxW = act.w != null ? Number(act.w) : Math.max(80, bw - insertX - 26);
-          const newId = await this.session.insertTextObject(targetPi, {
-            text: paraText,
-            fontName,
-            size: sz,
-            color,
-            bold: Boolean(act.bold),
-            italic: Boolean(act.italic),
-            align: act.align || "left",
-            box: { x: insertX, y: targetY, w: boxW, h: Math.max(12, sz * lh) }
-          });
-          await this._reloadAndRenderPage(targetPi);
-          this.freeTextBoxIds.add(String(newId));
-          try {
-            await this.formatParagraphs({
-              pageIndex: targetPi,
-              objId: String(newId),
-              w: boxW,
-              firstLineIndentChars: indentChars > 0 ? indentChars : void 0,
-              lineHeight: lh,
-              align: act.align || void 0
-            });
-          } finally {
-            this.freeTextBoxIds.delete(String(newId));
-          }
-          setFocus(targetPi, { x: insertX, y: targetY, w: boxW, h: Math.max(12, sz * lh) });
-          logs.push(indentChars > 0 ? `已追加新段落（首行缩进 ${indentChars} 字符）` : "已追加新段落");
-          executed++;
-        } else if (type === "update_metadata") {
-          await this.updateDocumentMetadata({
-            title: act.title,
-            author: act.author,
-            subject: act.subject,
-            keywords: act.keywords
-          });
-          logs.push("已更新文档元数据");
-          executed++;
-        } else if (type === "rotate_page") {
-          const deg = Number(act.deg != null ? act.deg : act.angle != null ? act.angle : act.degrees) || 90;
-          if (act.scope === "all") {
-            const total = this.session.pages.length;
-            for (let pi = 0; pi < total; pi++) {
-              const prevRot = this._pageRotations.get(pi) || 0;
-              this._pageRotations.set(pi, ((prevRot + deg) % 360 + 360) % 360);
-              await this.session.rotatePage(pi, deg);
-            }
-            this._pushHistory();
-            await this._reloadAllPages();
-            this._emitState();
-            logs.push(`已将全部 ${total} 页旋转 ${deg}°`);
-          } else {
-            if (act.page != null && Number(act.page) >= 1) {
-              const pi = clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1);
-              this.pageIndex = pi;
-            }
-            await this.rotateCurrentPage(deg);
-            setFocus(this.pageIndex, null);
-            logs.push(`已旋转第 ${this.pageIndex + 1} 页 ${deg}°`);
-          }
-          executed++;
-        } else if (type === "add_blank_page") {
-          await this.addBlankPage();
-          setFocus(this.pageIndex, null);
-          logs.push("已新增空白页");
-          executed++;
-        } else if (type === "delete_page") {
-          if (this.session.pages.length <= 1) {
-            logs.push("文档仅剩 1 页，无法删除");
-          } else {
-            if (act.page != null && Number(act.page) >= 1) {
-              this.pageIndex = clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1);
-            }
-            const delNo = this.pageIndex + 1;
-            await this.deleteCurrentPage();
-            logs.push(`已删除第 ${delNo} 页`);
+            setFocus(targetPi, { x: insertX, y: targetY, w: boxW, h: Math.max(12, sz * lh) });
+            logs.push(indentChars > 0 ? `已追加新段落（首行缩进 ${indentChars} 字符）` : "已追加新段落");
             executed++;
-          }
-        } else if (type === "move_page") {
-          const total = this.session.pages.length;
-          if (act.from != null && act.to != null) {
-            const fromIdx = clamp5(Number(act.from) - 1, 0, total - 1);
-            const toIdx = clamp5(Number(act.to) - 1, 0, total - 1);
-            if (fromIdx !== toIdx) {
-              this.pageIndex = fromIdx;
-              const step = toIdx > fromIdx ? 1 : -1;
-              for (let k = fromIdx; k !== toIdx; k += step) {
-                await this.moveCurrentPage(step);
+          } else if (type === "update_metadata") {
+            await this.updateDocumentMetadata({
+              title: act.title,
+              author: act.author,
+              subject: act.subject,
+              keywords: act.keywords
+            });
+            logs.push("已更新文档元数据");
+            executed++;
+          } else if (type === "rotate_page") {
+            const deg = Number(act.deg != null ? act.deg : act.angle != null ? act.angle : act.degrees) || 90;
+            if (act.scope === "all") {
+              const total = this.session.pages.length;
+              for (let pi = 0; pi < total; pi++) {
+                const prevRot = this._pageRotations.get(pi) || 0;
+                this._pageRotations.set(pi, ((prevRot + deg) % 360 + 360) % 360);
+                await this.session.rotatePage(pi, deg);
               }
-              logs.push(`已将第 ${fromIdx + 1} 页移至第 ${toIdx + 1} 页`);
+              this._pushHistory();
+              await this._reloadAllPages();
+              this._emitState();
+              logs.push(`已将全部 ${total} 页旋转 ${deg}°`);
+            } else {
+              if (act.page != null && Number(act.page) >= 1) {
+                const pi = clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1);
+                this.pageIndex = pi;
+              }
+              await this.rotateCurrentPage(deg);
+              setFocus(this.pageIndex, null);
+              logs.push(`已旋转第 ${this.pageIndex + 1} 页 ${deg}°`);
+            }
+            executed++;
+          } else if (type === "add_blank_page") {
+            await this.addBlankPage();
+            setFocus(this.pageIndex, null);
+            logs.push("已新增空白页");
+            executed++;
+          } else if (type === "delete_page") {
+            if (this.session.pages.length <= 1) {
+              logs.push("文档仅剩 1 页，无法删除");
+            } else {
+              if (act.page != null && Number(act.page) >= 1) {
+                this.pageIndex = clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1);
+              }
+              const delNo = this.pageIndex + 1;
+              await this.deleteCurrentPage();
+              logs.push(`已删除第 ${delNo} 页`);
               executed++;
             }
-          } else {
-            const delta = Number(act.delta) < 0 ? -1 : 1;
-            await this.moveCurrentPage(delta);
-            logs.push(delta < 0 ? "已将当前页上移一页" : "已将当前页下移一页");
-            executed++;
-          }
-        } else if (type === "go_to_page") {
-          const p = clamp5((Number(act.page) || 1) - 1, 0, Math.max(0, this.session.pages.length - 1));
-          await this.goToPage(p);
-          logs.push(`已跳转至第 ${p + 1} 页`);
-          executed++;
-        } else if (type === "annotate_text") {
-          const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "")).trim();
-          const kind = ["highlight", "underline", "strikeout"].includes(act.kind) ? act.kind : "highlight";
-          const defaultColors = { highlight: "#ffdd00", underline: "#16a34a", strikeout: "#dc2626" };
-          const color = act.color || defaultColors[kind];
-          if (!q) {
-            recordFail(type, "annotate_text 缺少 text/find 参数，跳过");
-            continue;
-          }
-          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
-          await this.findText(q);
-          const rawHits = (this._findMatches || []).slice();
-          this.clearFindHighlights();
-          const hits = filterFindHitsByScope(rawHits, scope);
-          if (!hits.length) {
-            recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${q}」（未添加批注）`);
-          } else {
-            const touched = /* @__PURE__ */ new Set();
-            for (const m of hits) {
-              const rects = Array.isArray(m.rects) && m.rects.length ? m.rects : [m.rect];
-              await this.session.addAnnotation(m.pageIndex, {
-                kind,
-                rects,
-                color,
-                remark: act.remark || q.slice(0, 60)
-              });
-              touched.add(m.pageIndex);
+          } else if (type === "move_page") {
+            const total = this.session.pages.length;
+            if (act.from != null && act.to != null) {
+              const fromIdx = clamp5(Number(act.from) - 1, 0, total - 1);
+              const toIdx = clamp5(Number(act.to) - 1, 0, total - 1);
+              if (fromIdx !== toIdx) {
+                this.pageIndex = fromIdx;
+                const step = toIdx > fromIdx ? 1 : -1;
+                for (let k = fromIdx; k !== toIdx; k += step) {
+                  await this.moveCurrentPage(step);
+                }
+                logs.push(`已将第 ${fromIdx + 1} 页移至第 ${toIdx + 1} 页`);
+                executed++;
+              }
+            } else {
+              const delta = Number(act.delta) < 0 ? -1 : 1;
+              await this.moveCurrentPage(delta);
+              logs.push(delta < 0 ? "已将当前页上移一页" : "已将当前页下移一页");
+              executed++;
             }
-            this._pushHistory();
-            for (const pi of touched) await this._reloadAndRenderPage(pi);
-            this._emitState();
-            const firstHitRect = hits[0].rects && hits[0].rects[0] || hits[0].rect;
-            setFocus(hits[0].pageIndex, firstHitRect || null);
-            const kindLabel = kind === "underline" ? "下划线" : kind === "strikeout" ? "删除线" : "高亮";
-            recordOk(type, `已为「${q}」添加${kindLabel}批注（共 ${hits.length} 处）`);
-          }
-        } else if (type === "add_note") {
-          const remark = String(act.text || act.remark || act.content || "").trim();
-          if (!remark) {
-            recordFail(type, "add_note 缺少 text 参数，跳过");
-            continue;
-          }
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
-          const slot = this.pageSlots[pi] || this.pageSlots[0];
-          const pb = slot && slot.box || { w: 210, h: 297 };
-          const box = {
-            x: act.x != null ? Number(act.x) : Math.max(20, pb.w - 64),
-            y: act.y != null ? Number(act.y) : 36,
-            w: 46,
-            h: 14
-          };
-          await this.session.addAnnotation(pi, {
-            kind: "note",
-            box,
-            remark,
-            color: act.color || "#eab308"
-          });
-          this._pushHistory();
-          await this._reloadAndRenderPage(pi);
-          this._emitState();
-          setFocus(pi, box);
-          logs.push(`已在第 ${pi + 1} 页添加便签「${remark.slice(0, 16)}${remark.length > 16 ? "…" : ""}」`);
-          executed++;
-        } else if (type === "clear_annotations") {
-          const cat = String(act.category || "all").toLowerCase();
-          const isSys = (a) => a.category === "watermark" || a.category === "header-footer" || a.category === "page-number";
-          const targetAnnotId = act.id != null ? String(act.id).trim() : act.annotId != null ? String(act.annotId).trim() : "";
-          const listAnn = this.session.getAnnotations().filter((a) => {
-            if (isSys(a)) return false;
-            if (targetAnnotId) return String(a.id) === targetAnnotId;
-            return cat === "all" || this._normalizeAnnotCategory(a) === cat || a.category === cat;
-          });
-          if (!listAnn.length) {
-            logs.push("当前没有可清除的批注");
-          } else {
-            const touched = /* @__PURE__ */ new Set();
-            for (const a of listAnn) {
-              await this.session.deleteAnnotation(a.pageIndex, a.id, a.annotPath);
-              touched.add(a.pageIndex);
-            }
-            this._pushHistory();
-            for (const pi of touched) await this._reloadAndRenderPage(pi);
-            this._emitState();
-            logs.push(`已清除 ${listAnn.length} 条批注`);
+          } else if (type === "go_to_page") {
+            const p = clamp5((Number(act.page) || 1) - 1, 0, Math.max(0, this.session.pages.length - 1));
+            await this.goToPage(p);
+            logs.push(`已跳转至第 ${p + 1} 页`);
             executed++;
-          }
-        } else if (type === "add_red_header") {
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : 0;
-          const issuerStr = String(act.issuer || act.title || act.text || act.org || "某某单位文件").trim();
-          const docNumStr = String(act.docNumber || act.docNo || "").trim();
-          const signerStr = String(act.signer || "").trim();
-          const withStar = act.withStar !== false;
-          const slot = this.pageSlots[pi] || this.pageSlots[0];
-          const pageW = slot && slot.box && slot.box.w || 210;
-          const marginL = 28;
-          const contentW = Math.max(80, pageW - 54);
-          const len = Array.from(issuerStr).length;
-          const redSize = len <= 9 ? 13.2 : len <= 12 ? 11.2 : len <= 16 ? 9.2 : 7.8;
-          const topY = 20;
-          const issuerH = redSize * 1.32;
-          const docNumY = topY + issuerH + 3;
-          const lineY = docNumStr || signerStr ? docNumY + 9.2 : topY + issuerH + 4.5;
-          const headerBottomY = lineY + 6.5;
-          const parsedPage = await this._ensurePageParsed(pi);
-          const rawObjs = [];
-          if (parsedPage && Array.isArray(parsedPage.layers)) {
-            for (const layer of parsedPage.layers) {
-              for (const obj of layer.objects || []) {
-                if (obj && obj.id != null) rawObjs.push(obj);
+          } else if (type === "annotate_text") {
+            const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "")).trim();
+            const kind = ["highlight", "underline", "strikeout"].includes(act.kind) ? act.kind : "highlight";
+            const defaultColors = { highlight: "#ffdd00", underline: "#16a34a", strikeout: "#dc2626" };
+            const color = act.color || defaultColors[kind];
+            if (!q) {
+              recordFail(type, "annotate_text 缺少 text/find 参数，跳过");
+              continue;
+            }
+            const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+            await this.findText(q);
+            const rawHits = (this._findMatches || []).slice();
+            this.clearFindHighlights();
+            const hits = filterFindHitsByScope(rawHits, scope);
+            if (!hits.length) {
+              recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${q}」（未添加批注）`);
+            } else {
+              const touched = /* @__PURE__ */ new Set();
+              for (const m of hits) {
+                const rects = Array.isArray(m.rects) && m.rects.length ? m.rects : [m.rect];
+                await this.session.addAnnotation(m.pageIndex, {
+                  kind,
+                  rects,
+                  color,
+                  remark: act.remark || q.slice(0, 60)
+                });
+                touched.add(m.pageIndex);
+              }
+              this._pushHistory();
+              for (const pi of touched) await this._reloadAndRenderPage(pi);
+              this._emitState();
+              const firstHitRect = hits[0].rects && hits[0].rects[0] || hits[0].rect;
+              setFocus(hits[0].pageIndex, firstHitRect || null);
+              const kindLabel = kind === "underline" ? "下划线" : kind === "strikeout" ? "删除线" : "高亮";
+              recordOk(type, `已为「${q}」添加${kindLabel}批注（共 ${hits.length} 处）`);
+            }
+          } else if (type === "add_note") {
+            const remark = String(act.text || act.remark || act.content || "").trim();
+            if (!remark) {
+              recordFail(type, "add_note 缺少 text 参数，跳过");
+              continue;
+            }
+            const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+            const slot = this.pageSlots[pi] || this.pageSlots[0];
+            const pb = slot && slot.box || { w: 210, h: 297 };
+            const box = {
+              x: act.x != null ? Number(act.x) : Math.max(20, pb.w - 64),
+              y: act.y != null ? Number(act.y) : 36,
+              w: 46,
+              h: 14
+            };
+            await this.session.addAnnotation(pi, {
+              kind: "note",
+              box,
+              remark,
+              color: act.color || "#eab308"
+            });
+            this._pushHistory();
+            await this._reloadAndRenderPage(pi);
+            this._emitState();
+            setFocus(pi, box);
+            logs.push(`已在第 ${pi + 1} 页添加便签「${remark.slice(0, 16)}${remark.length > 16 ? "…" : ""}」`);
+            executed++;
+          } else if (type === "clear_annotations") {
+            const cat = String(act.category || "all").toLowerCase();
+            const isSys = (a) => a.category === "watermark" || a.category === "header-footer" || a.category === "page-number";
+            const targetAnnotId = act.id != null ? String(act.id).trim() : act.annotId != null ? String(act.annotId).trim() : "";
+            const listAnn = this.session.getAnnotations().filter((a) => {
+              if (isSys(a)) return false;
+              if (targetAnnotId) return String(a.id) === targetAnnotId;
+              return cat === "all" || this._normalizeAnnotCategory(a) === cat || a.category === cat;
+            });
+            if (!listAnn.length) {
+              logs.push("当前没有可清除的批注");
+            } else {
+              const touched = /* @__PURE__ */ new Set();
+              for (const a of listAnn) {
+                await this.session.deleteAnnotation(a.pageIndex, a.id, a.annotPath);
+                touched.add(a.pageIndex);
+              }
+              this._pushHistory();
+              for (const pi of touched) await this._reloadAndRenderPage(pi);
+              this._emitState();
+              logs.push(`已清除 ${listAnn.length} 条批注`);
+              executed++;
+            }
+          } else if (type === "add_red_header") {
+            const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : 0;
+            const issuerStr = String(act.issuer || act.title || act.text || act.org || "某某单位文件").trim();
+            const docNumStr = String(act.docNumber || act.docNo || "").trim();
+            const signerStr = String(act.signer || "").trim();
+            const withStar = act.withStar !== false;
+            const slot = this.pageSlots[pi] || this.pageSlots[0];
+            const pageW = slot && slot.box && slot.box.w || 210;
+            const marginL = 28;
+            const contentW = Math.max(80, pageW - 54);
+            const len = Array.from(issuerStr).length;
+            const redSize = len <= 9 ? 13.2 : len <= 12 ? 11.2 : len <= 16 ? 9.2 : 7.8;
+            const topY = 20;
+            const issuerH = redSize * 1.32;
+            const docNumY = topY + issuerH + 3;
+            const lineY = docNumStr || signerStr ? docNumY + 9.2 : topY + issuerH + 4.5;
+            const headerBottomY = lineY + 6.5;
+            const parsedPage = await this._ensurePageParsed(pi);
+            const rawObjs = [];
+            if (parsedPage && Array.isArray(parsedPage.layers)) {
+              for (const layer of parsedPage.layers) {
+                for (const obj of layer.objects || []) {
+                  if (obj && obj.id != null) rawObjs.push(obj);
+                }
               }
             }
-          }
-          let minObjY = Infinity;
-          for (const o of rawObjs) {
-            const b = o.boundary;
-            if (b && Number.isFinite(b.y) && b.y < minObjY) minObjY = b.y;
-          }
-          if (Number.isFinite(minObjY) && minObjY < headerBottomY + 2) {
-            const shiftDy = headerBottomY + 4 - minObjY;
-            const shiftedIds = /* @__PURE__ */ new Set();
+            let minObjY = Infinity;
             for (const o of rawObjs) {
-              const oid = String(o.id);
-              if (!shiftedIds.has(oid)) {
-                shiftedIds.add(oid);
-                await this.session.shiftObjectY(pi, oid, shiftDy);
+              const b = o.boundary;
+              if (b && Number.isFinite(b.y) && b.y < minObjY) minObjY = b.y;
+            }
+            if (Number.isFinite(minObjY) && minObjY < headerBottomY + 2) {
+              const shiftDy = headerBottomY + 4 - minObjY;
+              const shiftedIds = /* @__PURE__ */ new Set();
+              for (const o of rawObjs) {
+                const oid = String(o.id);
+                if (!shiftedIds.has(oid)) {
+                  shiftedIds.add(oid);
+                  await this.session.shiftObjectY(pi, oid, shiftDy);
+                }
+              }
+              const pageAnnots = (this.session.getAnnotations ? this.session.getAnnotations() : []).filter((a) => a.pageIndex === pi && !this._isSystemAnnot(a));
+              for (const a of pageAnnots) {
+                await this.session.shiftAnnotationY(pi, a.id, shiftDy, a.annotPath);
               }
             }
-            const pageAnnots = (this.session.getAnnotations ? this.session.getAnnotations() : []).filter((a) => a.pageIndex === pi && !this._isSystemAnnot(a));
-            for (const a of pageAnnots) {
-              await this.session.shiftAnnotationY(pi, a.id, shiftDy, a.annotPath);
-            }
-          }
-          await this.session.insertTextObject(pi, {
-            text: issuerStr,
-            fontName: "SimSun",
-            size: redSize,
-            color: "#CC0000",
-            bold: true,
-            align: "center",
-            box: { x: marginL, y: topY, w: contentW, h: issuerH }
-          });
-          if (docNumStr && signerStr) {
             await this.session.insertTextObject(pi, {
-              text: docNumStr,
-              fontName: "FangSong",
-              size: 5.2,
-              color: "#000000",
-              align: "left",
-              box: { x: marginL, y: docNumY, w: contentW * 0.6, h: 6.8 }
-            });
-            await this.session.insertTextObject(pi, {
-              text: `签发人：${signerStr}`,
-              fontName: "FangSong",
-              size: 5.2,
-              color: "#000000",
-              align: "right",
-              box: { x: marginL + contentW * 0.4, y: docNumY, w: contentW * 0.6, h: 6.8 }
-            });
-          } else if (docNumStr || signerStr) {
-            await this.session.insertTextObject(pi, {
-              text: docNumStr || `签发人：${signerStr}`,
-              fontName: "FangSong",
-              size: 5.2,
-              color: "#000000",
+              text: issuerStr,
+              fontName: "SimSun",
+              size: redSize,
+              color: "#CC0000",
+              bold: true,
               align: "center",
-              box: { x: marginL, y: docNumY, w: contentW, h: 6.8 }
+              box: { x: marginL, y: topY, w: contentW, h: issuerH }
             });
-          }
-          const lw = 0.7;
-          if (withStar) {
-            const starSize = 5;
-            const gapW = starSize + 3;
-            const halfW = Math.max(10, (contentW - gapW) / 2);
-            await this.session.insertRectObject(pi, {
-              box: { x: marginL, y: lineY, w: halfW, h: lw },
-              fill: true,
-              fillColor: "#CC0000",
-              stroke: false
-            });
-            await this.session.insertRectObject(pi, {
-              box: { x: marginL + halfW + gapW, y: lineY, w: halfW, h: lw },
-              fill: true,
-              fillColor: "#CC0000",
-              stroke: false
-            });
-            const rOut = starSize * 0.5;
-            const rIn = rOut * 0.382;
-            const cx = starSize * 0.5;
-            const cy = starSize * 0.5;
-            const starCmds = [];
-            for (let k = 0; k < 10; k++) {
-              const rad = -Math.PI / 2 + k * Math.PI / 5;
-              const rr = k % 2 === 0 ? rOut : rIn;
-              const px = (cx + rr * Math.cos(rad)).toFixed(3);
-              const py = (cy + rr * Math.sin(rad)).toFixed(3);
-              starCmds.push(`${k === 0 ? "M" : "L"} ${px} ${py}`);
-            }
-            starCmds.push("C");
-            await this.session.insertPathObject(pi, {
-              box: { x: marginL + halfW + (gapW - starSize) / 2, y: lineY + lw / 2 - starSize / 2, w: starSize, h: starSize },
-              fill: true,
-              fillColor: "#CC0000",
-              stroke: false,
-              abbreviatedData: starCmds.join(" ")
-            });
-          } else {
-            await this.session.insertRectObject(pi, {
-              box: { x: marginL, y: lineY, w: contentW, h: lw },
-              fill: true,
-              fillColor: "#CC0000",
-              stroke: false
-            });
-          }
-          await this._reloadAndRenderPage(pi);
-          this._pushHistory();
-          this._emitState();
-          setFocus(pi, { x: marginL, y: topY, w: contentW, h: Math.max(16, headerBottomY - topY) });
-          recordOk(type, `已插入红头「${issuerStr}」${docNumStr ? `（${docNumStr}）` : ""}`);
-        } else if (type === "add_footer_record") {
-          const res = await this.addFooterRecord({
-            cc: act.cc != null ? act.cc : act.copyTo || "",
-            printOrg: act.printOrg != null ? act.printOrg : act.org || act.issuer || "",
-            printDate: act.printDate != null ? act.printDate : act.date || "",
-            page: act.page
-          });
-          if (res && res.ok) {
-            setFocus(res.page - 1, res.box || 255);
-            recordOk(type, `已在第 ${res.page} 页底部添加国标版记`);
-          } else {
-            recordFail(type, res && res.reason || "add_footer_record 缺少抄送/印发机关/印发日期内容");
-          }
-        } else if (type === "insert_line") {
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
-          const parsed = await this._ensurePageParsed(pi);
-          const slot = this.pageSlots[pi] || this.pageSlots[0];
-          const bw = slot ? slot.box.w : 210;
-          const bh = slot ? slot.box.h : 297;
-          let maxY = 34;
-          if (parsed) {
-            const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
-            for (const b of blocks) {
-              if (b.box && b.box.y + b.box.h > maxY && b.box.y < bh - 26) maxY = b.box.y + b.box.h;
-            }
-          }
-          const lw = Number(act.lineWidth) > 0 ? Number(act.lineWidth) : 0.7;
-          const color = act.color || "#CC0000";
-          await this.session.insertRectObject(pi, {
-            box: { x: 28, y: act.y != null ? Number(act.y) : Math.min(bh - 35, maxY + 4), w: Math.max(80, bw - 54), h: lw },
-            fill: true,
-            fillColor: color,
-            stroke: false
-          });
-          this._pushHistory();
-          await this._reloadAndRenderPage(pi);
-          this._emitState();
-          logs.push("已插入水平分隔线");
-          executed++;
-        } else if (type === "append_table") {
-          let rows = Array.isArray(act.rows) ? act.rows : Array.isArray(act.data) ? act.data : Array.isArray(act.cells) ? act.cells : [];
-          if (Array.isArray(act.headers) && act.headers.length) {
-            rows = [act.headers, ...rows];
-          }
-          if (!rows.length) {
-            recordFail(type, "append_table 缺少 rows 表格数据，跳过");
-            continue;
-          }
-          const colCount = Math.max(1, ...rows.map((r) => Array.isArray(r) ? r.length : 1));
-          const lastPi = Math.max(0, this.session.pages.length - 1);
-          const curPi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, lastPi) : lastPi;
-          let targetPi = curPi;
-          const parsed = await this._ensurePageParsed(curPi);
-          const slot = this.pageSlots[curPi] || this.pageSlots[0];
-          const bw = slot ? slot.box.w : 210;
-          const bh = slot ? slot.box.h : 297;
-          let maxY = 34;
-          if (parsed) {
-            const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
-            for (const b of blocks) {
-              if (b.box && b.box.y + b.box.h > maxY && b.box.y < bh - 26) maxY = b.box.y + b.box.h;
-            }
-            const pObjs = await this.getPageObjects(curPi);
-            for (const po of pObjs) {
-              if (po && po.box && po.box.y < bh - 26 && po.box.y + po.box.h > maxY) maxY = po.box.y + po.box.h;
-            }
-          }
-          const totalW = Math.max(80, bw - 54);
-          const colW = totalW / colCount;
-          const sz = Number(act.size) > 0 ? Number(act.size) : 4.2;
-          const rowH = Math.max(9.5, sz * 2.2);
-          let curY = maxY + 6;
-          if (curY + rowH * rows.length > bh - 32 && maxY > 50) {
-            await this.addBlankPage();
-            targetPi = this.pageIndex;
-            curY = 37;
-          }
-          for (let ri = 0; ri < rows.length; ri++) {
-            const row = Array.isArray(rows[ri]) ? rows[ri] : [String(rows[ri])];
-            const isHead = ri === 0 && act.headerRow !== false;
-            for (let ci = 0; ci < colCount; ci++) {
-              const cx = 28 + ci * colW;
-              await this.session.insertRectObject(targetPi, {
-                box: { x: cx, y: curY, w: colW, h: rowH },
-                fill: isHead,
-                fillColor: "#f1f5f9",
-                stroke: true,
-                strokeColor: "#334155",
-                lineWidth: 0.25
+            if (docNumStr && signerStr) {
+              await this.session.insertTextObject(pi, {
+                text: docNumStr,
+                fontName: "FangSong",
+                size: 5.2,
+                color: "#000000",
+                align: "left",
+                box: { x: marginL, y: docNumY, w: contentW * 0.6, h: 6.8 }
               });
-              const cellText = row[ci] != null ? String(row[ci]) : "";
-              if (cellText) {
-                await this.session.insertTextObject(targetPi, {
-                  text: cellText,
-                  fontName: act.fontName || "FangSong",
-                  size: sz,
-                  bold: isHead,
-                  color: "#000000",
-                  align: isHead ? "center" : "left",
-                  box: { x: cx + 2, y: curY + 2, w: Math.max(8, colW - 4), h: rowH - 3 }
-                });
+              await this.session.insertTextObject(pi, {
+                text: `签发人：${signerStr}`,
+                fontName: "FangSong",
+                size: 5.2,
+                color: "#000000",
+                align: "right",
+                box: { x: marginL + contentW * 0.4, y: docNumY, w: contentW * 0.6, h: 6.8 }
+              });
+            } else if (docNumStr || signerStr) {
+              await this.session.insertTextObject(pi, {
+                text: docNumStr || `签发人：${signerStr}`,
+                fontName: "FangSong",
+                size: 5.2,
+                color: "#000000",
+                align: "center",
+                box: { x: marginL, y: docNumY, w: contentW, h: 6.8 }
+              });
+            }
+            const lw = 0.7;
+            if (withStar) {
+              const starSize = 5;
+              const gapW = starSize + 3;
+              const halfW = Math.max(10, (contentW - gapW) / 2);
+              await this.session.insertRectObject(pi, {
+                box: { x: marginL, y: lineY, w: halfW, h: lw },
+                fill: true,
+                fillColor: "#CC0000",
+                stroke: false
+              });
+              await this.session.insertRectObject(pi, {
+                box: { x: marginL + halfW + gapW, y: lineY, w: halfW, h: lw },
+                fill: true,
+                fillColor: "#CC0000",
+                stroke: false
+              });
+              const rOut = starSize * 0.5;
+              const rIn = rOut * 0.382;
+              const cx = starSize * 0.5;
+              const cy = starSize * 0.5;
+              const starCmds = [];
+              for (let k = 0; k < 10; k++) {
+                const rad = -Math.PI / 2 + k * Math.PI / 5;
+                const rr = k % 2 === 0 ? rOut : rIn;
+                const px = (cx + rr * Math.cos(rad)).toFixed(3);
+                const py = (cy + rr * Math.sin(rad)).toFixed(3);
+                starCmds.push(`${k === 0 ? "M" : "L"} ${px} ${py}`);
+              }
+              starCmds.push("C");
+              await this.session.insertPathObject(pi, {
+                box: { x: marginL + halfW + (gapW - starSize) / 2, y: lineY + lw / 2 - starSize / 2, w: starSize, h: starSize },
+                fill: true,
+                fillColor: "#CC0000",
+                stroke: false,
+                abbreviatedData: starCmds.join(" ")
+              });
+            } else {
+              await this.session.insertRectObject(pi, {
+                box: { x: marginL, y: lineY, w: contentW, h: lw },
+                fill: true,
+                fillColor: "#CC0000",
+                stroke: false
+              });
+            }
+            await this._reloadAndRenderPage(pi);
+            this._pushHistory();
+            this._emitState();
+            setFocus(pi, { x: marginL, y: topY, w: contentW, h: Math.max(16, headerBottomY - topY) });
+            recordOk(type, `已插入红头「${issuerStr}」${docNumStr ? `（${docNumStr}）` : ""}`);
+          } else if (type === "add_footer_record") {
+            const res = await this.addFooterRecord({
+              cc: act.cc != null ? act.cc : act.copyTo || "",
+              printOrg: act.printOrg != null ? act.printOrg : act.org || act.issuer || "",
+              printDate: act.printDate != null ? act.printDate : act.date || "",
+              page: act.page
+            });
+            if (res && res.ok) {
+              setFocus(res.page - 1, res.box || 255);
+              recordOk(type, `已在第 ${res.page} 页底部添加国标版记`);
+            } else {
+              recordFail(type, res && res.reason || "add_footer_record 缺少抄送/印发机关/印发日期内容");
+            }
+          } else if (type === "insert_line") {
+            const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+            const parsed = await this._ensurePageParsed(pi);
+            const slot = this.pageSlots[pi] || this.pageSlots[0];
+            const bw = slot ? slot.box.w : 210;
+            const bh = slot ? slot.box.h : 297;
+            let maxY = 34;
+            if (parsed) {
+              const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+              for (const b of blocks) {
+                if (b.box && b.box.y + b.box.h > maxY && b.box.y < bh - 26) maxY = b.box.y + b.box.h;
               }
             }
-            curY += rowH;
-          }
-          this._pushHistory();
-          await this._reloadAndRenderPage(targetPi);
-          this._emitState();
-          logs.push(`已追加 ${rows.length}×${colCount} 表格`);
-          executed++;
-        } else if (type === "undo") {
-          const steps = Math.max(1, Math.min(10, Number(act.steps) || 1));
-          let done = 0;
-          for (let s = 0; s < steps; s++) {
-            if (this.history && this.history.canUndo()) {
-              await this.undo();
-              done++;
-            }
-          }
-          logs.push(done > 0 ? `已撤销 ${done} 步` : "没有可撤销的操作");
-          if (done > 0) executed++;
-        } else if (type === "redo") {
-          const steps = Math.max(1, Math.min(10, Number(act.steps) || 1));
-          let done = 0;
-          for (let s = 0; s < steps; s++) {
-            if (this.history && this.history.canRedo()) {
-              await this.redo();
-              done++;
-            }
-          }
-          logs.push(done > 0 ? `已重做 ${done} 步` : "没有可重做的操作");
-          if (done > 0) executed++;
-        } else if (type === "set_zoom") {
-          const v = act.zoom || act.preset;
-          if (v === "fit-width" || v === "fit-page") {
-            const vw = this.mountEl && this.mountEl.clientWidth || 900;
-            const vh = this.mountEl && this.mountEl.clientHeight || 700;
-            await this.setZoomPreset(v, vw, vh);
-            logs.push(`已切换缩放：${v === "fit-width" ? "适应页宽" : "适应整页"}`);
-          } else {
-            let num = Number(v) || 1;
-            if (num > 5) num = num / 100;
-            await this.setZoom(clamp5(num, 0.3, 3));
-            logs.push(`已设置缩放 ${Math.round(this.zoom * 100)}%`);
-          }
-          executed++;
-        } else if (type === "check_compliance") {
-          const rep = await this.checkArchiveCompliance();
-          if (rep) {
-            const passed = (rep.items || []).filter((i) => i.pass).length;
-            const total = (rep.items || []).length;
-            const warns = (rep.items || []).filter((i) => !i.pass).map((i) => i.name);
-            logs.push(`合规检测：${passed}/${total} 项通过${warns.length ? "（待完善：" + warns.join("、") + "）" : "（全部合规）"}`);
+            const lw = Number(act.lineWidth) > 0 ? Number(act.lineWidth) : 0.7;
+            const color = act.color || "#CC0000";
+            await this.session.insertRectObject(pi, {
+              box: { x: 28, y: act.y != null ? Number(act.y) : Math.min(bh - 35, maxY + 4), w: Math.max(80, bw - 54), h: lw },
+              fill: true,
+              fillColor: color,
+              stroke: false
+            });
+            this._pushHistory();
+            await this._reloadAndRenderPage(pi);
+            this._emitState();
+            logs.push("已插入水平分隔线");
             executed++;
-          }
-        } else if (type === "export_document") {
-          const fmtType = ["ofd", "pdf", "archive", "print"].includes(act.format) ? act.format : "ofd";
-          if (this.options.onAiExport) {
-            await this.options.onAiExport(fmtType);
-            const lbl = { ofd: "OFD", pdf: "PDF", archive: "OFD-A 归档包", print: "打印预览" }[fmtType];
-            logs.push(`已触发导出：${lbl}`);
-            executed++;
-          } else {
-            logs.push(`宿主未配置导出回调（${fmtType}）`);
-          }
-        } else if (type === "redact_text") {
-          const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "")).trim();
-          if (!q) {
-            recordFail(type, "redact_text 缺少 find/text 参数，跳过");
-            continue;
-          }
-          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
-          await this.findText(q);
-          const rawHits = (this._findMatches || []).slice();
-          this.clearFindHighlights();
-          const hits = filterFindHitsByScope(rawHits, scope);
-          if (!hits.length) {
-            recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${q}」（未涂黑）`);
-          } else {
-            const fillColor = act.color || "#000000";
-            const touched = /* @__PURE__ */ new Set();
-            for (const m of hits) {
-              const rects = Array.isArray(m.rects) && m.rects.length ? m.rects : [m.rect];
-              for (const r of rects) {
-                await this.session.insertRectObject(m.pageIndex, {
-                  box: {
-                    x: Math.max(0, r.x - 0.3),
-                    y: Math.max(0, r.y - 0.3),
-                    w: r.w + 0.6,
-                    h: r.h + 0.6
-                  },
-                  fill: true,
-                  fillColor,
-                  stroke: false
-                });
+          } else if (type === "append_table") {
+            let rows = Array.isArray(act.rows) ? act.rows : Array.isArray(act.data) ? act.data : Array.isArray(act.cells) ? act.cells : [];
+            if (Array.isArray(act.headers) && act.headers.length) {
+              rows = [act.headers, ...rows];
+            }
+            if (!rows.length) {
+              recordFail(type, "append_table 缺少 rows 表格数据，跳过");
+              continue;
+            }
+            const colCount = Math.max(1, ...rows.map((r) => Array.isArray(r) ? r.length : 1));
+            const lastPi = Math.max(0, this.session.pages.length - 1);
+            const curPi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, lastPi) : lastPi;
+            let targetPi = curPi;
+            const parsed = await this._ensurePageParsed(curPi);
+            const slot = this.pageSlots[curPi] || this.pageSlots[0];
+            const bw = slot ? slot.box.w : 210;
+            const bh = slot ? slot.box.h : 297;
+            let maxY = 34;
+            if (parsed) {
+              const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+              for (const b of blocks) {
+                if (b.box && b.box.y + b.box.h > maxY && b.box.y < bh - 26) maxY = b.box.y + b.box.h;
               }
-              touched.add(m.pageIndex);
+              const pObjs = await this.getPageObjects(curPi);
+              for (const po of pObjs) {
+                if (po && po.box && po.box.y < bh - 26 && po.box.y + po.box.h > maxY) maxY = po.box.y + po.box.h;
+              }
+            }
+            const totalW = Math.max(80, bw - 54);
+            const colW = totalW / colCount;
+            const sz = Number(act.size) > 0 ? Number(act.size) : 4.2;
+            const rowH = Math.max(9.5, sz * 2.2);
+            let curY = maxY + 6;
+            if (curY + rowH * rows.length > bh - 32 && maxY > 50) {
+              await this.addBlankPage();
+              targetPi = this.pageIndex;
+              curY = 37;
+            }
+            for (let ri = 0; ri < rows.length; ri++) {
+              const row = Array.isArray(rows[ri]) ? rows[ri] : [String(rows[ri])];
+              const isHead = ri === 0 && act.headerRow !== false;
+              for (let ci = 0; ci < colCount; ci++) {
+                const cx = 28 + ci * colW;
+                await this.session.insertRectObject(targetPi, {
+                  box: { x: cx, y: curY, w: colW, h: rowH },
+                  fill: isHead,
+                  fillColor: "#f1f5f9",
+                  stroke: true,
+                  strokeColor: "#334155",
+                  lineWidth: 0.25
+                });
+                const cellText = row[ci] != null ? String(row[ci]) : "";
+                if (cellText) {
+                  await this.session.insertTextObject(targetPi, {
+                    text: cellText,
+                    fontName: act.fontName || "FangSong",
+                    size: sz,
+                    bold: isHead,
+                    color: "#000000",
+                    align: isHead ? "center" : "left",
+                    box: { x: cx + 2, y: curY + 2, w: Math.max(8, colW - 4), h: rowH - 3 }
+                  });
+                }
+              }
+              curY += rowH;
             }
             this._pushHistory();
-            for (const pi of touched) await this._reloadAndRenderPage(pi);
+            await this._reloadAndRenderPage(targetPi);
             this._emitState();
-            const firstRedRect = hits[0].rects && hits[0].rects[0] || hits[0].rect;
-            setFocus(hits[0].pageIndex, firstRedRect || null);
-            recordOk(type, `已涂黑脱敏「${q}」（共 ${hits.length} 处）`);
-          }
-        } else if (type === "insert_rect") {
-          const preset = ["rect", "highlight", "redact"].includes(act.preset) ? act.preset : "rect";
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
-          const slot = this.pageSlots[pi] || this.pageSlots[0];
-          const pb = slot && slot.box || { w: 210, h: 297 };
-          const bArr = Array.isArray(act.boundary) && act.boundary.length >= 4 ? act.boundary : null;
-          const box = {
-            x: act.x != null ? Number(act.x) : bArr ? Number(bArr[0]) : Math.max(18, pb.w * 0.15),
-            y: act.y != null ? Number(act.y) : bArr ? Number(bArr[1]) : Math.max(28, pb.h * 0.25),
-            w: act.w != null ? Number(act.w) : bArr ? Number(bArr[2]) : 58,
-            h: act.h != null ? Number(act.h) : bArr ? Number(bArr[3]) : preset === "highlight" ? 8 : 16
-          };
-          const fill = preset === "rect" ? Boolean(act.fill) : true;
-          const stroke = preset === "rect" ? act.stroke !== false : false;
-          const fillColor = act.color || (preset === "redact" ? "#000000" : preset === "highlight" ? "#fde047" : "#dbeafe");
-          const strokeColor = act.color || "#dc2626";
-          await this.session.insertRectObject(pi, {
-            box,
-            fill,
-            fillColor,
-            stroke,
-            strokeColor,
-            lineWidth: Number(act.lineWidth) || 0.5
-          });
-          this._pushHistory();
-          await this._reloadAndRenderPage(pi);
-          this._emitState();
-          setFocus(pi, box);
-          logs.push(`已在第 ${pi + 1} 页插入${preset === "redact" ? "涂黑遮盖" : preset === "highlight" ? "高亮块" : "矩形框"}`);
-          executed++;
-        } else if (type === "find_text") {
-          const q = String(act.query || act.find || act.text || "").trim();
-          if (!q) {
-            logs.push("find_text 缺少 query 参数，跳过");
-            continue;
-          }
-          const res = await this.findText(q, { matchCase: Boolean(act.matchCase) });
-          logs.push(res.total > 0 ? `已查找到 ${res.total} 处「${q}」并高亮定位` : `未在文档中找到「${q}」`);
-          executed++;
-        } else if (type === "clear_find") {
-          this.clearFindHighlights();
-          logs.push("已清除查找高亮");
-          executed++;
-        } else if (type === "delete_object") {
-          const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
-          let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
-          if (!objId) {
-            recordFail(type, "delete_object 缺少 objId 参数，跳过");
-            continue;
-          }
-          let ok = await this.deleteObjectById(pi, objId);
-          if (!ok) {
-            for (let k = 0; k < this.session.pages.length; k++) {
-              if (k === pi) continue;
-              if (await this.deleteObjectById(k, objId)) {
-                pi = k;
-                ok = true;
-                break;
-              }
-            }
-          }
-          if (ok) recordOk(type, `已删除第 ${pi + 1} 页对象 #${objId}`);
-          else recordFail(type, `未找到对象 #${objId}`);
-        } else if (type === "update_object_geometry") {
-          const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
-          let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
-          if (!objId) {
-            recordFail(type, "update_object_geometry 缺少 objId 参数，跳过");
-            continue;
-          }
-          let okSel = await this.selectObjectById(pi, objId);
-          if (!okSel) {
-            for (let k = 0; k < this.session.pages.length; k++) {
-              if (k === pi) continue;
-              if (await this.selectObjectById(k, objId)) {
-                pi = k;
-                okSel = true;
-                break;
-              }
-            }
-          }
-          if (!okSel) {
-            recordFail(type, `未找到对象 #${objId}`);
-          } else {
-            const bArr = Array.isArray(act.boundary) && act.boundary.length >= 4 ? act.boundary : null;
-            const patch = {};
-            if (act.x != null) patch.x = Number(act.x);
-            else if (bArr) patch.x = Number(bArr[0]);
-            if (act.y != null) patch.y = Number(act.y);
-            else if (bArr) patch.y = Number(bArr[1]);
-            if (act.w != null) patch.w = Number(act.w);
-            else if (bArr) patch.w = Number(bArr[2]);
-            if (act.h != null) patch.h = Number(act.h);
-            else if (bArr) patch.h = Number(bArr[3]);
-            await this.updateSelectedObjectGeometry(patch);
-            this.clearSelection();
-            recordOk(type, `已调整第 ${pi + 1} 页对象 #${objId} 位置/尺寸`);
-          }
-        } else if (type === "reorder_object") {
-          const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
-          let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
-          const order = ["front", "back", "forward", "backward"].includes(act.order) ? act.order : "back";
-          if (!objId) {
-            recordFail(type, "reorder_object 缺少 objId 参数，跳过");
-            continue;
-          }
-          let okSel = await this.selectObjectById(pi, objId);
-          if (!okSel) {
-            for (let k = 0; k < this.session.pages.length; k++) {
-              if (k === pi) continue;
-              if (await this.selectObjectById(k, objId)) {
-                pi = k;
-                okSel = true;
-                break;
-              }
-            }
-          }
-          if (!okSel) {
-            recordFail(type, `未找到对象 #${objId}`);
-          } else {
-            await this.reorderSelected(order);
-            this.clearSelection();
-            const lbl = { front: "置于顶层", back: "置于底层", forward: "上移一层", backward: "下移一层" }[order];
-            recordOk(type, `已将第 ${pi + 1} 页对象 #${objId} ${lbl}`);
-          }
-        } else if (type === "strip_signatures") {
-          if (!this.lockedBySignature) {
-            logs.push("当前文档未受签章锁定，无需剥离");
-          } else {
-            await this.stripSignatures();
-            logs.push("已剥离数字签章并解锁编辑");
+            logs.push(`已追加 ${rows.length}×${colCount} 表格`);
             executed++;
-          }
-        } else if (type === "set_read_only") {
-          const flag = act.readOnly !== false;
-          this.setReadOnly(flag);
-          logs.push(flag ? "已切换至只读模式" : "已退出只读进入编辑模式");
-          executed++;
-        } else if (type === "relayout_document") {
-          const gap = act.gap != null && Number(act.gap) > 0 ? Number(act.gap) : 3.2;
-          const res = await this.relayoutDocument({ gap });
-          if (res.shifted > 0 || res.moved > 0) {
-            const parts = [];
-            if (res.shifted > 0) parts.push(`下移 ${res.shifted} 个重叠段落`);
-            if (res.moved > 0) parts.push(`跨页迁移 ${res.moved} 个溢出段落`);
-            logs.push(`已重新排版（${parts.join("，")}）`);
-          } else {
-            logs.push("当前段落无重叠遮挡，排版正常");
-          }
-          executed++;
-        } else if (type === "normalize_gb9704") {
-          const res = await this.normalizeGb9704Layout();
-          if (res && res.formatted > 0) {
-            if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
-            recordOk(type, `已按 GB/T 9704 规范排版 ${res.formatted} 个段落`);
-          } else {
-            recordFail(type, "当前文档未找到可按国标规范化的正文段落");
-          }
-        } else if (type === "set_view_options") {
-          const parts = [];
-          if (act.showMargins != null) {
-            this.setShowMargins(Boolean(act.showMargins));
-            parts.push(act.showMargins ? "显示虚线框" : "隐藏虚线框");
-          }
-          if (act.showCornerMarks != null) {
-            this.setShowCornerMarks(Boolean(act.showCornerMarks));
-          }
-          if (act.showLineNumbers != null) {
-            this.setShowLineNumbers(Boolean(act.showLineNumbers));
-            parts.push(act.showLineNumbers ? "显示行号" : "隐藏行号");
-          }
-          if (act.showParagraphNumbers != null) {
-            this.setShowParagraphNumbers(Boolean(act.showParagraphNumbers));
-            parts.push(act.showParagraphNumbers ? "显示段落号" : "隐藏段落号");
-          }
-          if (this.options.onAiViewOption && (act.showRuler != null || act.drawer != null)) {
-            await this.options.onAiViewOption({
-              showRuler: act.showRuler,
-              drawer: act.drawer
+          } else if (type === "undo") {
+            const steps = Math.max(1, Math.min(10, Number(act.steps) || 1));
+            let done = 0;
+            for (let s = 0; s < steps; s++) {
+              if (this.history && this.history.canUndo()) {
+                await this.undo();
+                done++;
+              }
+            }
+            logs.push(done > 0 ? `已撤销 ${done} 步` : "没有可撤销的操作");
+            if (done > 0) executed++;
+          } else if (type === "redo") {
+            const steps = Math.max(1, Math.min(10, Number(act.steps) || 1));
+            let done = 0;
+            for (let s = 0; s < steps; s++) {
+              if (this.history && this.history.canRedo()) {
+                await this.redo();
+                done++;
+              }
+            }
+            logs.push(done > 0 ? `已重做 ${done} 步` : "没有可重做的操作");
+            if (done > 0) executed++;
+          } else if (type === "set_zoom") {
+            const v = act.zoom || act.preset;
+            if (v === "fit-width" || v === "fit-page") {
+              const vw = this.mountEl && this.mountEl.clientWidth || 900;
+              const vh = this.mountEl && this.mountEl.clientHeight || 700;
+              await this.setZoomPreset(v, vw, vh);
+              logs.push(`已切换缩放：${v === "fit-width" ? "适应页宽" : "适应整页"}`);
+            } else {
+              let num = Number(v) || 1;
+              if (num > 5) num = num / 100;
+              await this.setZoom(clamp5(num, 0.3, 3));
+              logs.push(`已设置缩放 ${Math.round(this.zoom * 100)}%`);
+            }
+            executed++;
+          } else if (type === "check_compliance") {
+            const rep = await this.checkArchiveCompliance();
+            if (rep) {
+              const passed = (rep.items || []).filter((i) => i.pass).length;
+              const total = (rep.items || []).length;
+              const warns = (rep.items || []).filter((i) => !i.pass).map((i) => i.name);
+              logs.push(`合规检测：${passed}/${total} 项通过${warns.length ? "（待完善：" + warns.join("、") + "）" : "（全部合规）"}`);
+              executed++;
+            }
+          } else if (type === "export_document") {
+            const fmtType = ["ofd", "pdf", "archive", "print"].includes(act.format) ? act.format : "ofd";
+            if (this.options.onAiExport) {
+              await this.options.onAiExport(fmtType);
+              const lbl = { ofd: "OFD", pdf: "PDF", archive: "OFD-A 归档包", print: "打印预览" }[fmtType];
+              logs.push(`已触发导出：${lbl}`);
+              executed++;
+            } else {
+              logs.push(`宿主未配置导出回调（${fmtType}）`);
+            }
+          } else if (type === "redact_text") {
+            const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "")).trim();
+            if (!q) {
+              recordFail(type, "redact_text 缺少 find/text 参数，跳过");
+              continue;
+            }
+            const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+            await this.findText(q);
+            const rawHits = (this._findMatches || []).slice();
+            this.clearFindHighlights();
+            const hits = filterFindHitsByScope(rawHits, scope);
+            if (!hits.length) {
+              recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${q}」（未涂黑）`);
+            } else {
+              const fillColor = act.color || "#000000";
+              const touched = /* @__PURE__ */ new Set();
+              for (const m of hits) {
+                const rects = Array.isArray(m.rects) && m.rects.length ? m.rects : [m.rect];
+                for (const r of rects) {
+                  await this.session.insertRectObject(m.pageIndex, {
+                    box: {
+                      x: Math.max(0, r.x - 0.3),
+                      y: Math.max(0, r.y - 0.3),
+                      w: r.w + 0.6,
+                      h: r.h + 0.6
+                    },
+                    fill: true,
+                    fillColor,
+                    stroke: false
+                  });
+                }
+                touched.add(m.pageIndex);
+              }
+              this._pushHistory();
+              for (const pi of touched) await this._reloadAndRenderPage(pi);
+              this._emitState();
+              const firstRedRect = hits[0].rects && hits[0].rects[0] || hits[0].rect;
+              setFocus(hits[0].pageIndex, firstRedRect || null);
+              recordOk(type, `已涂黑脱敏「${q}」（共 ${hits.length} 处）`);
+            }
+          } else if (type === "insert_rect") {
+            const preset = ["rect", "highlight", "redact"].includes(act.preset) ? act.preset : "rect";
+            const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+            const slot = this.pageSlots[pi] || this.pageSlots[0];
+            const pb = slot && slot.box || { w: 210, h: 297 };
+            const bArr = Array.isArray(act.boundary) && act.boundary.length >= 4 ? act.boundary : null;
+            const box = {
+              x: act.x != null ? Number(act.x) : bArr ? Number(bArr[0]) : Math.max(18, pb.w * 0.15),
+              y: act.y != null ? Number(act.y) : bArr ? Number(bArr[1]) : Math.max(28, pb.h * 0.25),
+              w: act.w != null ? Number(act.w) : bArr ? Number(bArr[2]) : 58,
+              h: act.h != null ? Number(act.h) : bArr ? Number(bArr[3]) : preset === "highlight" ? 8 : 16
+            };
+            const fill = preset === "rect" ? Boolean(act.fill) : true;
+            const stroke = preset === "rect" ? act.stroke !== false : false;
+            const fillColor = act.color || (preset === "redact" ? "#000000" : preset === "highlight" ? "#fde047" : "#dbeafe");
+            const strokeColor = act.color || "#dc2626";
+            await this.session.insertRectObject(pi, {
+              box,
+              fill,
+              fillColor,
+              stroke,
+              strokeColor,
+              lineWidth: Number(act.lineWidth) || 0.5
             });
-            if (act.showRuler != null) parts.push(act.showRuler ? "显示标尺" : "隐藏标尺");
-            if (act.drawer != null) parts.push(`切换侧边栏(${act.drawer})`);
+            this._pushHistory();
+            await this._reloadAndRenderPage(pi);
+            this._emitState();
+            setFocus(pi, box);
+            logs.push(`已在第 ${pi + 1} 页插入${preset === "redact" ? "涂黑遮盖" : preset === "highlight" ? "高亮块" : "矩形框"}`);
+            executed++;
+          } else if (type === "find_text") {
+            const q = String(act.query || act.find || act.text || "").trim();
+            if (!q) {
+              logs.push("find_text 缺少 query 参数，跳过");
+              continue;
+            }
+            const res = await this.findText(q, { matchCase: Boolean(act.matchCase) });
+            logs.push(res.total > 0 ? `已查找到 ${res.total} 处「${q}」并高亮定位` : `未在文档中找到「${q}」`);
+            executed++;
+          } else if (type === "clear_find") {
+            this.clearFindHighlights();
+            logs.push("已清除查找高亮");
+            executed++;
+          } else if (type === "delete_object") {
+            const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
+            let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+            if (!objId) {
+              recordFail(type, "delete_object 缺少 objId 参数，跳过");
+              continue;
+            }
+            let ok = await this.deleteObjectById(pi, objId);
+            if (!ok) {
+              for (let k = 0; k < this.session.pages.length; k++) {
+                if (k === pi) continue;
+                if (await this.deleteObjectById(k, objId)) {
+                  pi = k;
+                  ok = true;
+                  break;
+                }
+              }
+            }
+            if (ok) recordOk(type, `已删除第 ${pi + 1} 页对象 #${objId}`);
+            else recordFail(type, `未找到对象 #${objId}`);
+          } else if (type === "update_object_geometry") {
+            const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
+            let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+            if (!objId) {
+              recordFail(type, "update_object_geometry 缺少 objId 参数，跳过");
+              continue;
+            }
+            let okSel = await this.selectObjectById(pi, objId);
+            if (!okSel) {
+              for (let k = 0; k < this.session.pages.length; k++) {
+                if (k === pi) continue;
+                if (await this.selectObjectById(k, objId)) {
+                  pi = k;
+                  okSel = true;
+                  break;
+                }
+              }
+            }
+            if (!okSel) {
+              recordFail(type, `未找到对象 #${objId}`);
+            } else {
+              const bArr = Array.isArray(act.boundary) && act.boundary.length >= 4 ? act.boundary : null;
+              const patch = {};
+              if (act.x != null) patch.x = Number(act.x);
+              else if (bArr) patch.x = Number(bArr[0]);
+              if (act.y != null) patch.y = Number(act.y);
+              else if (bArr) patch.y = Number(bArr[1]);
+              if (act.w != null) patch.w = Number(act.w);
+              else if (bArr) patch.w = Number(bArr[2]);
+              if (act.h != null) patch.h = Number(act.h);
+              else if (bArr) patch.h = Number(bArr[3]);
+              await this.updateSelectedObjectGeometry(patch);
+              this.clearSelection();
+              recordOk(type, `已调整第 ${pi + 1} 页对象 #${objId} 位置/尺寸`);
+            }
+          } else if (type === "reorder_object") {
+            const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
+            let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+            const order = ["front", "back", "forward", "backward"].includes(act.order) ? act.order : "back";
+            if (!objId) {
+              recordFail(type, "reorder_object 缺少 objId 参数，跳过");
+              continue;
+            }
+            let okSel = await this.selectObjectById(pi, objId);
+            if (!okSel) {
+              for (let k = 0; k < this.session.pages.length; k++) {
+                if (k === pi) continue;
+                if (await this.selectObjectById(k, objId)) {
+                  pi = k;
+                  okSel = true;
+                  break;
+                }
+              }
+            }
+            if (!okSel) {
+              recordFail(type, `未找到对象 #${objId}`);
+            } else {
+              await this.reorderSelected(order);
+              this.clearSelection();
+              const lbl = { front: "置于顶层", back: "置于底层", forward: "上移一层", backward: "下移一层" }[order];
+              recordOk(type, `已将第 ${pi + 1} 页对象 #${objId} ${lbl}`);
+            }
+          } else if (type === "strip_signatures") {
+            if (!this.lockedBySignature) {
+              logs.push("当前文档未受签章锁定，无需剥离");
+            } else {
+              await this.stripSignatures();
+              logs.push("已剥离数字签章并解锁编辑");
+              executed++;
+            }
+          } else if (type === "set_read_only") {
+            const flag = act.readOnly !== false;
+            this.setReadOnly(flag);
+            logs.push(flag ? "已切换至只读模式" : "已退出只读进入编辑模式");
+            executed++;
+          } else if (type === "relayout_document") {
+            const gap = act.gap != null && Number(act.gap) > 0 ? Number(act.gap) : 3.2;
+            const res = await this.relayoutDocument({ gap });
+            if (res.shifted > 0 || res.moved > 0) {
+              const parts = [];
+              if (res.shifted > 0) parts.push(`下移 ${res.shifted} 个重叠段落`);
+              if (res.moved > 0) parts.push(`跨页迁移 ${res.moved} 个溢出段落`);
+              logs.push(`已重新排版（${parts.join("，")}）`);
+            } else {
+              logs.push("当前段落无重叠遮挡，排版正常");
+            }
+            executed++;
+          } else if (type === "normalize_gb9704") {
+            const res = await this.normalizeGb9704Layout();
+            if (res && res.formatted > 0) {
+              if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
+              recordOk(type, `已按 GB/T 9704 规范排版 ${res.formatted} 个段落`);
+            } else {
+              recordFail(type, "当前文档未找到可按国标规范化的正文段落");
+            }
+          } else if (type === "set_view_options") {
+            const parts = [];
+            if (act.showMargins != null) {
+              this.setShowMargins(Boolean(act.showMargins));
+              parts.push(act.showMargins ? "显示虚线框" : "隐藏虚线框");
+            }
+            if (act.showCornerMarks != null) {
+              this.setShowCornerMarks(Boolean(act.showCornerMarks));
+            }
+            if (act.showLineNumbers != null) {
+              this.setShowLineNumbers(Boolean(act.showLineNumbers));
+              parts.push(act.showLineNumbers ? "显示行号" : "隐藏行号");
+            }
+            if (act.showParagraphNumbers != null) {
+              this.setShowParagraphNumbers(Boolean(act.showParagraphNumbers));
+              parts.push(act.showParagraphNumbers ? "显示段落号" : "隐藏段落号");
+            }
+            if (this.options.onAiViewOption && (act.showRuler != null || act.drawer != null)) {
+              await this.options.onAiViewOption({
+                showRuler: act.showRuler,
+                drawer: act.drawer
+              });
+              if (act.showRuler != null) parts.push(act.showRuler ? "显示标尺" : "隐藏标尺");
+              if (act.drawer != null) parts.push(`切换侧边栏(${act.drawer})`);
+            }
+            logs.push(parts.length ? `已调整视图：${parts.join("、")}` : "已更新视图设置");
+            executed++;
+          } else {
+            recordFail(type, `不支持的指令：${type}`);
           }
-          logs.push(parts.length ? `已调整视图：${parts.join("、")}` : "已更新视图设置");
-          executed++;
-        } else {
-          recordFail(type, `不支持的指令：${type}`);
+        } catch (actErr) {
+          recordFail(type, `${type} 执行异常：${actErr && actErr.message ? actErr.message : String(actErr)}`);
         }
       }
       if (executed > 0 && preHistCursor >= 0 && this.history && Array.isArray(this.history.stack) && this.history.cursor > preHistCursor + 1) {
@@ -12113,7 +12180,7 @@ ${pg.objects.join("\n")}
           highlight: Boolean(lastFocus.box && typeof lastFocus.box === "object" && lastFocus.box.w > 0 && lastFocus.box.h > 0)
         });
       }
-      return { executed, failed, logs, details };
+      return { executed, failed, aborted, logs, details };
     }
     /**
      * 对指定段落（按 objId / target 文本片段 / 'last' / 'all' / 当前正在编辑的段落）原生应用排版样式：

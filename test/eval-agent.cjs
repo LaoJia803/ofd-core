@@ -327,6 +327,80 @@ test('Guardrail', '未明确要求红头时强制关闭 redHeader', () => {
   assert.equal(gs.schema.docNumber, '');
 });
 
+test('Guardrail', '复合指令中合法 style_text 标红不被邻近下划线子句误改写成 annotate_text', () => {
+  const s = OFDEditor.sanitizeAgentActions(
+    [
+      { action: 'style_text', target: '21', find: '重要', color: '#dc2626' },
+      { action: 'annotate_text', target: '59', find: '通知', kind: 'underline', color: '#000000' },
+    ],
+    '把「重要」标红，并给「通知」加黑色下划线',
+  );
+  assert.equal(s.actions[0].action, 'style_text');
+  assert.equal(s.actions[0].color, '#dc2626');
+  assert.equal(s.actions[1].action, 'annotate_text');
+  assert.equal(s.actions[1].kind, 'underline');
+});
+
+test('Guardrail', '护栏将 style_text 纠偏为 annotate_text 时完整保留 target/page 作用域', () => {
+  const s = OFDEditor.sanitizeAgentActions(
+    [{ action: 'style_text', target: '59', page: 2, find: 'ZIP规范', color: '#dc2626' }],
+    '给第2页第2段的「ZIP规范」加红色下划线',
+  );
+  assert.equal(s.actions[0].action, 'annotate_text');
+  assert.equal(s.actions[0].kind, 'underline');
+  assert.equal(s.actions[0].target, '59');
+  assert.equal(s.actions[0].page, 2);
+});
+
+test('Guardrail', '“改为黑体”不误将“黑体”中的“黑”当作用户指定黑色', () => {
+  const s = OFDEditor.sanitizeAgentActions(
+    [{ action: 'format_paragraph', target: '80', fontName: 'SimHei', color: '#000000' }],
+    '把最后一段改为黑体',
+  );
+  assert.equal(s.actions[0].fontName, 'SimHei');
+  assert.equal(s.actions[0].color, undefined);
+});
+
+test('Deterministic', '行引用标签 [第2页·第4行(所属段落id:59，行文:"...")] 支持直达替换与样式调整', () => {
+  const r1 = OFDEditor.parseDeterministicCommand('在[第2页·第4行(所属段落id:59，行文:"为节省压缩计算见")]中，把压缩改成编码');
+  assert.ok(r1 && r1.deterministic);
+  assert.equal(r1.actions[0].action, 'replace_text');
+  assert.equal(r1.actions[0].target, '59');
+  assert.equal(r1.actions[0].page, 2);
+  assert.equal(r1.actions[0].find, '压缩');
+  assert.equal(r1.actions[0].replace, '编码');
+
+  const r2 = OFDEditor.parseDeterministicCommand('[第2页·第4行(所属段落id:59，行文:"为节省压缩计算见")] 加粗居中');
+  assert.ok(r2 && r2.deterministic);
+  assert.equal(r2.actions[0].action, 'format_paragraph');
+  assert.equal(r2.actions[0].target, '59');
+  assert.equal(r2.actions[0].bold, true);
+  assert.equal(r2.actions[0].align, 'center');
+});
+
+test('Deterministic', '引号内含逗号的替换与复合指令不被切碎', () => {
+  const r1 = OFDEditor.parseDeterministicCommand('把「你好，世界」替换为「再见，朋友」');
+  assert.ok(r1 && r1.deterministic);
+  assert.equal(r1.actions[0].action, 'replace_text');
+  assert.equal(r1.actions[0].find, '你好，世界');
+  assert.equal(r1.actions[0].replace, '再见，朋友');
+
+  const r2 = OFDEditor.parseDeterministicCommand('最后一段加粗，给「你好，世界」加黄色高亮');
+  assert.ok(r2 && r2.deterministic);
+  assert.equal(r2.actions.length, 2);
+  assert.equal(r2.actions[0].action, 'format_paragraph');
+  assert.equal(r2.actions[1].action, 'annotate_text');
+  assert.equal(r2.actions[1].find, '你好，世界');
+});
+
+test('Deterministic', '颜色提取过滤引号内与非颜色词（如“黑名单”高亮仍用默认黄色）', () => {
+  const r = OFDEditor.parseDeterministicCommand('给「黑名单」加高亮');
+  assert.ok(r && r.deterministic);
+  assert.equal(r.actions[0].action, 'annotate_text');
+  assert.equal(r.actions[0].find, '黑名单');
+  assert.equal(r.actions[0].color, '#ffdd00');
+});
+
 // ==================== 执行并汇总报告 ====================
 let passed = 0;
 let failed = 0;

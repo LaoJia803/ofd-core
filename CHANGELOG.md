@@ -37,6 +37,7 @@
 11. 完成 `ofd-editor/` 与 `editorWeb/` 源码模块化重构与死代码清理：将 `ofd-editor/ui/editor.js` 原 6,935 行拆分为核心协调器与 `overlay-manager.js`、`search-replace.js`、`layout-ops.js`、`context-builder.js`、`action-executor.js` 共 6 个高内聚模块（对外 SDK 接口 100% 兼容不变）；将 `editorWeb/` 原 3,542 行单文件拆分为 `editorWeb/js/` 下的 5 个原生 ES 模块（`main.js`、`ui-controls.js`、`ai-panel.js`、`modals.js`、`file-io.js`）；同步补齐文字高亮/下划线/删除线/脱敏与多子句复合指令的确定性规则直达与防漂移护栏。
 12. 完成 AI 公文助手 Agent 生产级三项底座重构：① 新增统一目标作用域解析器（`scope-resolver.js`），`replace_text`、`style_text`、`annotate_text`、`redact_text` 全面统一支持按段落 ID / 页码 / 序号限定修改与标注范围，并将多步复合 AI 指令压缩为单条原子撤销快照（一次 `Ctrl+Z` 整批回退）；② 将 42 项平铺提示词动作收敛为 8 个强类型 OpenAI Function Calling 工具（`edit_text`、`format_paragraph`、`annotate_text`、`decorate_page`、`insert_element`、`manage_object`、`manage_pages`、`doc_control`），优先走原生 `tools` 协议调用并自动降级兼容纯 JSON 端点，大幅降低中小模型动作混淆率；③ 新增 34 项自动化回归评测集（`test/eval-agent.cjs`）固化核心语料与护栏校验。
 13. 页眉页脚、页码与水印升级为 WPS / 数科（Suwell）双向兼容模式：写入页眉页脚与页码时采用 WPS / 数科原生可识别的 `PageHeaderFooter` 注释协议并附带完整排版参数与逐字 `DeltaX`（水印同步附带可打印参数），导出文件在 WPS 中可直接进入页眉页脚与页码菜单继续编辑或删除；读取、AI 文档上下文、弹窗回填与删除操作同时兼容识别并清理 WPS / 数科注释与历史模板页，互不污染普通批注列表。
+14. 修复 AI 公文助手多项边界与可靠性缺陷：后置防漂移护栏改为按子句判定并在纠偏时完整保留段落/页码作用域，消除复合指令下样式与批注互相误伤；修复「黑体/黑名单」等非颜色词误提色与引号内逗号被切碎问题，并补齐行号引用标签的规则引擎直达；规则引擎部分失败时不再吞错而是仅将失败项交由大模型补修；批量执行引擎新增单步异常隔离、「接管」中途立即中止以及重试轮次合并单条撤销快照。
 
 **viewer**
 1. 移除切片加载的进度提示（边下载边展示），打开远程文档改为一次下载完成后渲染。

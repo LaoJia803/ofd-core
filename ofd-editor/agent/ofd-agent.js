@@ -5,22 +5,35 @@
 // 2. 抗漂移护栏（sanitizeAgentActions / sanitizeGenerateSchema）：对开放式写作/复杂多步等必须走 LLM 的场景，
 //    在执行前对模型输出的每条指令做严格规范校验与防漂移清洗，杜绝擅改字号/字体/缩进、单位错位、空格伪缩进与越权红头。
 
-const COLOR_MAP = {
-  红: '#dc2626', 红色: '#dc2626', 大红: '#cc0000', 国标红: '#cc0000',
-  蓝: '#2563eb', 蓝色: '#2563eb', 深蓝: '#1d4ed8',
-  绿: '#16a34a', 绿色: '#16a34a',
-  黄: '#facc15', 黄色: '#facc15',
-  黑: '#000000', 黑色: '#000000',
-  灰: '#64748b', 灰色: '#64748b', 浅灰: '#94a3b8',
-  紫: '#7c3aed', 紫色: '#7c3aed',
-  橙: '#ea580c', 橙色: '#ea580c',
-};
+const COLOR_MAP_MULTI = [
+  ['红色', '#dc2626'], ['大红', '#cc0000'], ['国标红', '#cc0000'],
+  ['蓝色', '#2563eb'], ['深蓝', '#1d4ed8'], ['绿色', '#16a34a'],
+  ['黄色', '#facc15'], ['黑色', '#000000'], ['灰色', '#64748b'],
+  ['浅灰', '#94a3b8'], ['紫色', '#7c3aed'], ['橙色', '#ea580c'],
+  ['标红', '#dc2626'], ['变红', '#dc2626'],
+];
+const COLOR_MAP_SINGLE = [
+  ['红', '#dc2626'], ['蓝', '#2563eb'], ['绿', '#16a34a'],
+  ['黄', '#facc15'], ['黑', '#000000'], ['灰', '#64748b'],
+  ['紫', '#7c3aed'], ['橙', '#ea580c'],
+];
+
+// 剔除引号内正文与非颜色复合词（如“黑体/红头/黑名单”），防止误提颜色
+function stripNonColorNoise(text) {
+  return String(text || '')
+    .replace(/[「『“"'][^「『“"'」』”']*[」』”"']/g, ' ')
+    .replace(/(?:黑体|红头|红星|黑名单|白名单|黄页|蓝图|绿灯)/g, ' ');
+}
 
 function extractColorFromPrompt(text, fallback = '') {
   const hex = String(text || '').match(/#[0-9a-fA-F]{6}\b/);
   if (hex) return hex[0];
-  for (const [k, v] of Object.entries(COLOR_MAP)) {
-    if (text.includes(k)) return v;
+  const cleaned = stripNonColorNoise(text);
+  for (const [k, v] of COLOR_MAP_MULTI) {
+    if (cleaned.includes(k)) return v;
+  }
+  for (const [k, v] of COLOR_MAP_SINGLE) {
+    if (cleaned.includes(k)) return v;
   }
   return fallback;
 }
@@ -41,9 +54,41 @@ function isOpenEndedWriting(q) {
   return /(?:写一份|起草|生成一份|帮我写|润色|扩写|缩写|改写|总结|概括|提炼|翻译|分析|评价|检查错别字|怎么|为什么|什么意思|歌词|续写)/.test(q);
 }
 
-// 检测是否包含多步复合连接词
+const PROTECTED_SPAN_RE = /\[第\d+页·第\d+(?:段|行)\([^\]]*\)\]|[「『“"'][^「『“"'」』”']*[」』”"']/g;
+
+// 检测是否包含多步复合连接词（忽略引号与引用标签内标点）
 function hasCompoundConnector(q) {
-  return /(?:，|,|；|;|。|\s)(?:并且|然后|同时|并把|再把|接着|另外|顺便)|[，；;]/.test(q);
+  const masked = String(q || '').replace(PROTECTED_SPAN_RE, '""');
+  return /(?:，|,|；|;|。|\s)(?:并且|然后|同时|并把|再把|接着|另外|顺便)|[，；;]/.test(masked);
+}
+
+// 保护引号与引用标签内文本的复合指令子句切分器
+function splitClausesRespectingQuotes(q) {
+  const s = String(q || '');
+  const placeholders = [];
+  const masked = s.replace(PROTECTED_SPAN_RE, (m) => {
+    const idx = placeholders.push(m) - 1;
+    return `\uE000${idx}\uE001`;
+  });
+  return masked
+    .split(/[，；;。]+|(?:并且|然后|同时|再把|并把)/)
+    .map((seg) => seg.replace(/\uE000(\d+)\uE001/g, (_, i) => placeholders[Number(i)] || ''))
+    .map((seg) => seg.replace(/^(?:并且|然后|同时|再|并|且|请|帮我)+/, '').trim())
+    .filter(Boolean);
+}
+
+// 匹配段落引用标签或行引用标签：[第X页·第Y段(段落id:Z)] / [第X页·第Y行(所属段落id:Z...)]
+function matchRefTag(text) {
+  const m = String(text || '').match(/\[第(\d+)页·第(\d+)(段|行)\((?:所属)?段落id:(\d+)[^\]]*\)\]/);
+  if (!m) return null;
+  return {
+    full: m[0],
+    index: m.index,
+    page: Number(m[1]),
+    num: Number(m[2]),
+    kind: m[3],
+    targetId: m[4],
+  };
 }
 
 // 通用段落样式解析器（同时服务于带引用标签的段落与“末段/最后一段/第一段/全文”自然语言指令）
@@ -109,19 +154,19 @@ export function parseDeterministicCommand(rawPrompt, docCtx = null) {
   const q = String(rawPrompt || '').trim();
   if (!q || isOpenEndedWriting(q)) return null;
 
-  // 优先处理带段落引用标签的单段精准替换：如 "在[第1页·第5段(段落id:21)]文字中，将格式替换成图像"
-  const scopedRefM = q.match(/\[第(\d+)页·第(\d+)段\(段落id:(\d+)\)\]/);
-  if (scopedRefM) {
-    const restAfterRef = q.slice(scopedRefM.index + scopedRefM[0].length).replace(/^(?:的?(?:文字|内容)?(?:中|里)?)[，,：:\s]*/, '').trim();
+  // 优先处理带段落/行引用标签的单段精准替换：如 "在[第1页·第5段(段落id:21)]文字中，将格式替换成图像"
+  const scopedRef = matchRefTag(q);
+  if (scopedRef) {
+    const restAfterRef = q.slice(scopedRef.index + scopedRef.full.length).replace(/^(?:的?(?:文字|内容)?(?:中|里)?)[，,：:\s]*/, '').trim();
     const scopedRepM = restAfterRef.match(/^(?:请|帮我)?(?:把|将)\s*[「『“"']?([^「『“"'」』”']+?)[」』”"']?\s*(?:替换为|替换成|改为|改成|换成)\s*[「『“"']?([^「『“"'」』”']*?)[」』”"']?[。！!]?$/);
     if (scopedRepM && scopedRepM[1].trim()) {
       return {
         mode: 'actions',
-        reply: `已将第 ${scopedRefM[1]} 页第 ${scopedRefM[2]} 段中的「${scopedRepM[1].trim()}」替换为「${scopedRepM[2].trim()}」。`,
+        reply: `已将第 ${scopedRef.page} 页第 ${scopedRef.num} ${scopedRef.kind}中的「${scopedRepM[1].trim()}」替换为「${scopedRepM[2].trim()}」。`,
         actions: [{
           action: 'replace_text',
-          target: scopedRefM[3],
-          page: Number(scopedRefM[1]),
+          target: scopedRef.targetId,
+          page: scopedRef.page,
           find: scopedRepM[1].trim(),
           replace: scopedRepM[2].trim(),
         }],
@@ -136,10 +181,7 @@ export function parseDeterministicCommand(rawPrompt, docCtx = null) {
     !/版记|红头/.test(q) &&
     !/^(?:请|帮我)?(?:把|将)\s*[「『“"']/.test(q)
   ) {
-    const rawClauses = q
-      .split(/[，；;。]+|(?:并且|然后|同时|再把|并把)/)
-      .map((s) => s.replace(/^(?:并且|然后|同时|再|并|且|请|帮我)+/, '').trim())
-      .filter(Boolean);
+    const rawClauses = splitClausesRespectingQuotes(q);
     if (rawClauses.length >= 2 && rawClauses.length <= 8) {
       const mergedActions = [];
       let inheritedTarget = '';
@@ -460,16 +502,16 @@ function parseSingleDeterministicClause(rawClause, docCtx = null, inheritedTarge
     }
   }
 
-  // 11. 明确带引用标签的段落操作：[第X页·第Y段(段落id:ID)] + 加粗/斜体/居中/左对齐/右对齐/左对齐前一段/首行缩进/删除
-  const refM = q.match(/\[第(\d+)页·第(\d+)段\(段落id:(\d+)\)\]/);
-  if (refM) {
-    const targetId = refM[3];
-    const rest = q.replace(refM[0], '').trim();
+  // 11. 明确带引用标签的段落/行操作：[第X页·第Y段(段落id:ID)] / [第X页·第Y行(所属段落id:ID...)]
+  const refTag = matchRefTag(q);
+  if (refTag) {
+    const targetId = refTag.targetId;
+    const rest = q.replace(refTag.full, '').trim();
     if (/^(?:删除|删掉|去掉)[。！!]?$/.test(rest)) {
       return {
         mode: 'actions',
-        reply: `已删除第 ${refM[1]} 页第 ${refM[2]} 段。`,
-        actions: [{ action: 'delete_paragraph', target: targetId }],
+        reply: `已删除第 ${refTag.page} 页第 ${refTag.num} ${refTag.kind}所在段落。`,
+        actions: [{ action: 'delete_paragraph', target: targetId, page: refTag.page }],
         deterministic: true,
       };
     }
@@ -477,8 +519,8 @@ function parseSingleDeterministicClause(rawClause, docCtx = null, inheritedTarge
     if (fmtProps) {
       return {
         mode: 'actions',
-        reply: `已按指令调整第 ${refM[1]} 页第 ${refM[2]} 段样式。`,
-        actions: [{ action: 'format_paragraph', target: targetId, ...fmtProps }],
+        reply: `已按指令调整第 ${refTag.page} 页第 ${refTag.num} ${refTag.kind}所在段落样式。`,
+        actions: [{ action: 'format_paragraph', target: targetId, page: refTag.page, ...fmtProps }],
         deterministic: true,
       };
     }
@@ -520,9 +562,24 @@ export function sanitizeAgentActions(actions = [], userPrompt = '', docCtx = nul
   const out = [];
   const notes = [];
 
+  const qNoNoise = stripNonColorNoise(q);
+  const qClauses = splitClausesRespectingQuotes(q);
+  const getLocalClause = (keyword) => {
+    if (!keyword || qClauses.length <= 1) return q;
+    const hit = qClauses.find((c) => c.includes(keyword));
+    return hit || q;
+  };
+  const pickScope = (a) => {
+    const sc = {};
+    if (a.target != null && String(a.target).trim() !== '') sc.target = a.target;
+    if (a.page != null) sc.page = a.page;
+    if (a.paraIndex != null) sc.paraIndex = a.paraIndex;
+    return sc;
+  };
+
   const userMentionedFont = /(字体|宋体|仿宋|黑体|楷体|微软雅黑|SimSun|FangSong|SimHei|KaiTi|YaHei)/i.test(q);
   const userMentionedSize = /(字号|字体大小|号字|[一二三四五六初]号|小[一二三四五六]|大一点|小一点|\d+\s*(?:pt|mm|px))/i.test(q);
-  const userMentionedColor = /(颜色|改色|标红|变红|红|蓝|绿|黄|黑|灰|紫|橙|#[0-9a-f]{6})/i.test(q);
+  const userMentionedColor = /(颜色|改色|标红|变红|红|蓝|绿|黄|黑|灰|紫|橙|#[0-9a-f]{6})/i.test(qNoNoise);
   const userMentionedBold = /(加粗|粗体|取消加粗|不加粗)/i.test(q);
   const userMentionedItalic = /(斜体|倾斜|取消斜体)/i.test(q);
   const userMentionedIndent = /(缩进|顶格)/i.test(q);
@@ -538,37 +595,41 @@ export function sanitizeAgentActions(actions = [], userPrompt = '', docCtx = nul
     if (act.action === 'replace_text' && act.find && typeof act.replace === 'string') {
       const findStr = String(act.find);
       const repStr = String(act.replace);
-      if (repStr === '' && /删除线/.test(q) && !/删掉|删除文字|删除该段|删除整段/.test(q)) {
-        const color = extractColorFromPrompt(q, '#dc2626');
+      const localQ = getLocalClause(findStr);
+      if (repStr === '' && /删除线/.test(localQ) && !/删掉|删除文字|删除该段|删除整段/.test(localQ)) {
+        const color = extractColorFromPrompt(localQ, '#dc2626');
         notes.push('已将误删文字的 replace_text 纠正为 annotate_text(strikeout)');
-        out.push({ action: 'annotate_text', find: findStr, kind: 'strikeout', color });
+        out.push({ action: 'annotate_text', ...pickScope(act), find: findStr, kind: 'strikeout', color });
         continue;
       }
       if (repStr.endsWith(findStr) && /^[ \u3000]+$/.test(repStr.slice(0, repStr.length - findStr.length))) {
         const spaces = repStr.slice(0, repStr.length - findStr.length);
         const chars = spaces.includes('\u3000') ? spaces.length : Math.max(1, Math.round(spaces.length / 2));
         notes.push(`已将空格伪缩进转换为原生首行缩进（${Math.min(8, chars)} 字符）`);
-        out.push({ action: 'format_paragraph', target: findStr, firstLineIndentChars: Math.min(8, chars) });
+        out.push({ action: 'format_paragraph', ...pickScope(act), target: act.target || findStr, firstLineIndentChars: Math.min(8, chars) });
         continue;
       }
     }
 
-    // 护栏 1b：拦截 LLM 把“下划线/删除线/高亮/涂黑脱敏”误输出成 style_text（导致文字变色却无批注/无涂黑）
+    // 护栏 1b：拦截 LLM 把“下划线/删除线/高亮/涂黑脱敏”误输出成 style_text（按子句语义判定，避免复合指令误伤合法 style_text，同时保留作用域）
     if (act.action === 'style_text' && act.find) {
-      if (/(?:涂黑|脱敏|打码)/.test(q) && !/加粗|斜体|字号|字体/.test(q)) {
+      const localQ = getLocalClause(String(act.find));
+      const hasExplicitTextStyle = act.bold != null || act.italic != null || act.size != null || act.fontName != null || act.font != null;
+      const localHasTextStyleIntent = /(?:加粗|斜体|字号|字体|标红|变红|改色|文字颜色|字色)/.test(localQ);
+      if (/(?:涂黑|脱敏|打码)/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle) {
         notes.push('已将误用的 style_text 纠正为 redact_text');
-        out.push({ action: 'redact_text', find: act.find, color: '#000000' });
+        out.push({ action: 'redact_text', ...pickScope(act), find: act.find, color: '#000000' });
         continue;
       }
-      const wantUnderline = Boolean(act.underline) || (/下划线/.test(q) && !/加粗|斜体|字号|字体/.test(q));
-      const wantStrike = Boolean(act.strikeout || act.strikethrough) || (/删除线/.test(q) && !/加粗|斜体|字号|字体/.test(q));
-      const wantHighlight = Boolean(act.highlight) || (/高亮/.test(q) && !/加粗|斜体|字号|字体/.test(q));
+      const wantUnderline = Boolean(act.underline) || (/下划线/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle);
+      const wantStrike = Boolean(act.strikeout || act.strikethrough) || (/删除线/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle);
+      const wantHighlight = Boolean(act.highlight) || (/高亮/.test(localQ) && !localHasTextStyleIntent && !hasExplicitTextStyle);
       if (wantUnderline || wantStrike || wantHighlight) {
         const kind = wantUnderline ? 'underline' : wantStrike ? 'strikeout' : 'highlight';
         const defaultColors = { highlight: '#ffdd00', underline: '#16a34a', strikeout: '#dc2626' };
-        const color = act.color || extractColorFromPrompt(q, defaultColors[kind]);
+        const color = act.color || extractColorFromPrompt(localQ, defaultColors[kind]);
         notes.push(`已将误用的 style_text 纠正为 annotate_text(${kind})`);
-        out.push({ action: 'annotate_text', find: act.find, kind, color });
+        out.push({ action: 'annotate_text', ...pickScope(act), find: act.find, kind, color });
         continue;
       }
       // style_text 同样执行未请求样式剥离，避免用户只说“加粗”时模型擅改字号/字体/颜色
@@ -581,11 +642,14 @@ export function sanitizeAgentActions(actions = [], userPrompt = '', docCtx = nul
       if (strippedStyle.length) notes.push(`已剥离 style_text 未请求的样式字段：${strippedStyle.join(',')}`);
     }
 
-    // 护栏 1c：拦截 LLM 把“整段加下划线/删除线/高亮”误输出成 format_paragraph（导致整段文字变色却无标注）
+    // 护栏 1c：拦截 LLM 把“整段加下划线/删除线/高亮”误输出成 format_paragraph（保留作用域且不误伤复合指令）
     if (act.action === 'format_paragraph') {
-      const wantUnderline = Boolean(act.underline) || (/下划线/.test(q) && !/加粗|斜体|字号|字体|缩进|行高|对齐|宽度/.test(q));
-      const wantStrike = Boolean(act.strikeout || act.strikethrough) || (/删除线/.test(q) && !/加粗|斜体|字号|字体|缩进|行高|对齐|宽度/.test(q));
-      const wantHighlight = Boolean(act.highlight) || (/高亮/.test(q) && !/加粗|斜体|字号|字体|缩进|行高|对齐|宽度/.test(q));
+      const hasExplicitParaStyle = act.bold != null || act.italic != null || act.size != null || act.fontName != null || act.align != null || act.alignTo != null || act.firstLineIndentChars != null || act.lineHeight != null || act.matchWidth != null;
+      const localQ = getLocalClause(String(act.target || '').replace(/^#/, ''));
+      const localHasParaIntent = /加粗|斜体|字号|字体|缩进|行高|行距|对齐|宽度/.test(localQ);
+      const wantUnderline = Boolean(act.underline) || (/下划线/.test(localQ) && !localHasParaIntent && !hasExplicitParaStyle);
+      const wantStrike = Boolean(act.strikeout || act.strikethrough) || (/删除线/.test(localQ) && !localHasParaIntent && !hasExplicitParaStyle);
+      const wantHighlight = Boolean(act.highlight) || (/高亮/.test(localQ) && !localHasParaIntent && !hasExplicitParaStyle);
       if (wantUnderline || wantStrike || wantHighlight) {
         let anchorText = '';
         const tgt = String(act.target || '').replace(/^#/, '').trim();
@@ -599,9 +663,9 @@ export function sanitizeAgentActions(actions = [], userPrompt = '', docCtx = nul
         if (anchorText) {
           const kind = wantUnderline ? 'underline' : wantStrike ? 'strikeout' : 'highlight';
           const defaultColors = { highlight: '#ffdd00', underline: '#16a34a', strikeout: '#dc2626' };
-          const color = act.color || extractColorFromPrompt(q, defaultColors[kind]);
+          const color = act.color || extractColorFromPrompt(localQ, defaultColors[kind]);
           notes.push(`已将误用的 format_paragraph 纠正为 annotate_text(${kind})`);
-          out.push({ action: 'annotate_text', find: anchorText, kind, color });
+          out.push({ action: 'annotate_text', ...pickScope(act), find: anchorText, kind, color });
           continue;
         }
       }
