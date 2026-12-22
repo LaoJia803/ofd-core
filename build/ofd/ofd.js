@@ -6941,6 +6941,7 @@
               objects: app.objects,
               blendMode: app.blendMode,
               linkUrl: url,
+              parameters: params,
               isAnnot: true
             });
           }
@@ -6954,6 +6955,7 @@
             annotType: subtype,
             objects: app.objects,
             blendMode: app.blendMode,
+            parameters: params,
             isAnnot: true
           });
         }

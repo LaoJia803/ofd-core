@@ -35,6 +35,7 @@
     stamp: "业务图章",
     watermark: "水印",
     headerfooter: "页眉页脚",
+    pageheaderfooter: "页眉页脚",
     pagenumber: "页码",
     link: "超链接"
   };
@@ -50,8 +51,13 @@
     const subtype = String(raw && (raw.subtype || raw.annotType) || type).trim();
     const tLow = type.toLowerCase();
     const sLow = subtype.toLowerCase();
+    const params = raw && raw.parameters && typeof raw.parameters === "object" ? raw.parameters : null;
     let category = "path";
-    if (sLow === "headerfooter") {
+    if (sLow === "pageheaderfooter") {
+      const paramVals = params ? Object.values(params).map((v) => String(v || "")) : [];
+      const isPageNum = params && String(params.ofd_role || "").toLowerCase() === "page-number" || paramVals.some((v) => /PageNumber\|/i.test(v));
+      category = isPageNum ? "page-number" : "header-footer";
+    } else if (sLow === "headerfooter") {
       category = "header-footer";
     } else if (sLow === "pagenumber") {
       category = "page-number";
@@ -67,7 +73,7 @@
       category = "path";
     }
     const categoryObj = category === "header-footer" ? { key: "header-footer", label: "页眉页脚" } : category === "page-number" ? { key: "page-number", label: "页码" } : ANNOT_CATEGORIES.find((c) => c.key === category) || ANNOT_CATEGORIES[2];
-    const subtypeLabel = SUBTYPE_LABELS[sLow] || subtype || categoryObj.label;
+    const subtypeLabel = category === "page-number" ? "页码" : category === "header-footer" ? "页眉页脚" : SUBTYPE_LABELS[sLow] || subtype || categoryObj.label;
     return {
       category,
       categoryLabel: categoryObj.label,
@@ -290,12 +296,152 @@ ${ulXml}`;
         innerObjs = textXml;
       }
     }
-    const xml = `  <${p}Annot ID="${annotId}" Type="${type}" Subtype="${subtype}" Creator="${escapeXml(creator)}" LastModDate="${modDate}">${remark}
+    const paramsXml = kind === "watermark" ? `
+    <${p}Parameters>
+      <${p}Parameter Name="sw_printable">true</${p}Parameter>
+    </${p}Parameters>` : "";
+    const xml = `  <${p}Annot ID="${annotId}" Type="${type}" Subtype="${subtype}" Creator="${escapeXml(creator)}" LastModDate="${modDate}">${remark}${paramsXml}
     <${p}Appearance Boundary="${fmt(box.x)} ${fmt(box.y)} ${fmt(box.w)} ${fmt(box.h)}">
 ${innerObjs}
     </${p}Appearance>
   </${p}Annot>`;
     return { id: annotId, type, subtype, xml, box };
+  }
+  var FONT_TO_CN_NAME = {
+    simsun: "宋体",
+    songti: "宋体",
+    nsimsun: "新宋体",
+    simhei: "黑体",
+    heiti: "黑体",
+    kaiti: "楷体",
+    kaiti_gb2312: "楷体_GB2312",
+    fangsong: "仿宋",
+    fangsong_gb2312: "仿宋_GB2312",
+    "microsoft yahei": "微软雅黑",
+    yahei: "微软雅黑",
+    stzhongsong: "华文中宋",
+    fzxbsjw: "方正小标宋简体"
+  };
+  function toWpsFontName(name) {
+    const raw = String(name || "SimSun").trim();
+    return FONT_TO_CN_NAME[raw.toLowerCase()] || raw;
+  }
+  function slotParamName(vPos, hAlign) {
+    const v = vPos === "bottom" ? "footer" : "header";
+    const h = hAlign === "left" || hAlign === "right" ? hAlign : "center";
+    return `${v}${h}str`;
+  }
+  function buildPageHeaderFooterAnnotsXml(prefix, allocId, fontId, box, items, spec = {}) {
+    const p = prefix;
+    const kind = spec.kind === "page-number" ? "page-number" : "header-footer";
+    const creator = spec.creator || "ofd-editor";
+    const modDate = nowOfdDate();
+    const size = Number(spec.size) > 0 ? Number(spec.size) : 3.2;
+    const sizePt = Number((size / 25.4 * 72).toFixed(2)).toFixed(6);
+    const cnFontName = toWpsFontName(spec.fontName || "SimSun");
+    const rgb = hexToRgbSpace(spec.color || "#475569");
+    const bold = Boolean(spec.bold);
+    const italic = Boolean(spec.italic);
+    const underline = Boolean(spec.underline);
+    const weightAttr = bold ? ' Weight="700"' : "";
+    const italicAttr = italic ? ' Italic="true"' : "";
+    const mTop = Number.isFinite(Number(spec.marginTop)) ? Math.max(2, Number(spec.marginTop)) : 12;
+    const mBottom = Number.isFinite(Number(spec.marginBottom)) ? Math.max(2, Number(spec.marginBottom)) : 12;
+    const mLeft = Number.isFinite(Number(spec.marginLeft)) ? Math.max(2, Number(spec.marginLeft)) : 20;
+    const mRight = Number.isFinite(Number(spec.marginRight)) ? Math.max(2, Number(spec.marginRight)) : 20;
+    const contentW = Math.max(10, box.w - mLeft - mRight);
+    const pageRangeStr = String(spec.pageRangeStr != null ? spec.pageRangeStr : "0");
+    const startNum = Number.isFinite(Number(spec.startNumber)) ? Math.max(1, Math.round(Number(spec.startNumber))) : 1;
+    const charAdv = (ch) => {
+      const code = ch.charCodeAt(0);
+      if (code > 127) return size;
+      if (ch === " ") return size * 0.34;
+      if ("ilI1|.,:;!'/".includes(ch)) return size * 0.36;
+      if ("MW".includes(ch)) return size * 0.78;
+      if (code >= 65 && code <= 90) return size * 0.62;
+      return size * 0.54;
+    };
+    const validItems = (items || []).filter((it) => it && String(it.text || "").trim());
+    if (!validItems.length) return { ids: [], xml: "" };
+    const fullParams = [
+      `      <${p}Parameter Name="sw_printable">true</${p}Parameter>`
+    ];
+    if (kind === "page-number") {
+      fullParams.push(`      <${p}Parameter Name="ofd_role">page-number</${p}Parameter>`);
+      const it0 = validItems[0];
+      fullParams.push(
+        `      <${p}Parameter Name="${slotParamName(it0.vPos, it0.hAlign)}">PageNumber|0|0|${startNum}~</${p}Parameter>`
+      );
+    } else {
+      for (const it of validItems) {
+        const paramText = String(it.rawText != null ? it.rawText : it.text).trim();
+        fullParams.push(
+          `      <${p}Parameter Name="${slotParamName(it.vPos, it.hAlign)}">Text|${escapeXml(paramText)}~</${p}Parameter>`
+        );
+      }
+    }
+    fullParams.push(
+      `      <${p}Parameter Name="FontName">${escapeXml(cnFontName)}</${p}Parameter>`,
+      `      <${p}Parameter Name="FontSize">${sizePt}</${p}Parameter>`,
+      `      <${p}Parameter Name="topmargin">${mTop.toFixed(6)}</${p}Parameter>`,
+      `      <${p}Parameter Name="bottommargin">${mBottom.toFixed(6)}</${p}Parameter>`,
+      `      <${p}Parameter Name="leftmargin">${mLeft.toFixed(6)}</${p}Parameter>`,
+      `      <${p}Parameter Name="rightmargin">${mRight.toFixed(6)}</${p}Parameter>`,
+      `      <${p}Parameter Name="pagerange">${escapeXml(pageRangeStr)}</${p}Parameter>`,
+      `      <${p}Parameter Name="start">-1</${p}Parameter>`,
+      `      <${p}Parameter Name="end">-1</${p}Parameter>`
+    );
+    const ids = [];
+    const xmlList = [];
+    for (let idx = 0; idx < validItems.length; idx++) {
+      const it = validItems[idx];
+      const text = String(it.text).trim();
+      const chars = Array.from(text);
+      const widths = chars.map(charAdv);
+      const totalW = Math.max(size * 0.8, widths.reduce((a, b) => a + b, 0));
+      const dxAttr = widths.length > 1 ? ` DeltaX="${widths.slice(0, -1).map((w) => fmt(w)).join(" ")}"` : "";
+      const wEst = Math.min(contentW, totalW);
+      const hBox = Math.max(size * 1.4, 4.5);
+      const yTop = it.vPos === "bottom" ? Math.max(2, box.h - mBottom - hBox) : Math.min(box.h - hBox - 2, mTop);
+      let xLeft = mLeft;
+      if (it.hAlign === "center") xLeft = mLeft + Math.max(0, (contentW - wEst) / 2);
+      else if (it.hAlign === "right") xLeft = Math.max(mLeft, box.w - mRight - wEst);
+      const boxW = Math.max(wEst, totalW) + size * 0.6;
+      const annotId = allocId();
+      const tid = allocId();
+      ids.push(annotId);
+      const innerParts = [
+        `      <${p}TextObject BlendMode="Normal" ID="${tid}" Boundary="0 0 ${fmt(boxW)} ${fmt(hBox)}" Font="${fontId}" Size="${fmt(size)}"${weightAttr}${italicAttr}>
+        <${p}FillColor Value="${rgb}"/>
+        <${p}TextCode X="0" Y="${fmt(size * 0.88)}"${dxAttr}>${escapeXml(text)}</${p}TextCode>
+      </${p}TextObject>`
+      ];
+      if (underline) {
+        const uid = allocId();
+        const lw = Math.max(0.22, size * 0.065);
+        const uy = size * 1.06;
+        innerParts.push(
+          `      <${p}PathObject ID="${uid}" Boundary="0 ${fmt(uy)} ${fmt(wEst)} ${fmt(lw * 2)}" Stroke="true" Fill="false" LineWidth="${fmt(lw)}">
+        <${p}StrokeColor Value="${rgb}"/>
+        <${p}AbbreviatedData>M 0 ${fmt(lw)} L ${fmt(wEst)} ${fmt(lw)}</${p}AbbreviatedData>
+      </${p}PathObject>`
+        );
+      }
+      const paramsBlock = idx === 0 ? `    <${p}Parameters>
+${fullParams.join("\n")}
+    </${p}Parameters>` : `    <${p}Parameters>
+      <${p}Parameter Name="sw_printable">true</${p}Parameter>
+    </${p}Parameters>`;
+      xmlList.push(
+        `  <${p}Annot ID="${annotId}" Type="Watermark" Subtype="PageHeaderFooter" Creator="${escapeXml(creator)}" LastModDate="${modDate}">
+${paramsBlock}
+    <${p}Appearance Boundary="${fmt(xLeft)} ${fmt(yTop)} ${fmt(boxW)} ${fmt(hBox)}">
+${innerParts.join("\n")}
+    </${p}Appearance>
+  </${p}Annot>`
+      );
+    }
+    return { ids, xml: xmlList.join("\n") };
   }
 
   // ofd-editor/agent/ofd-agent.js
@@ -443,6 +589,25 @@ ${innerObjs}
   function parseDeterministicCommand(rawPrompt, docCtx = null) {
     const q = String(rawPrompt || "").trim();
     if (!q || isOpenEndedWriting(q)) return null;
+    const scopedRefM = q.match(/\[第(\d+)页·第(\d+)段\(段落id:(\d+)\)\]/);
+    if (scopedRefM) {
+      const restAfterRef = q.slice(scopedRefM.index + scopedRefM[0].length).replace(/^(?:的?(?:文字|内容)?(?:中|里)?)[，,：:\s]*/, "").trim();
+      const scopedRepM = restAfterRef.match(/^(?:请|帮我)?(?:把|将)\s*[「『“"']?([^「『“"'」』”']+?)[」』”"']?\s*(?:替换为|替换成|改为|改成|换成)\s*[「『“"']?([^「『“"'」』”']*?)[」』”"']?[。！!]?$/);
+      if (scopedRepM && scopedRepM[1].trim()) {
+        return {
+          mode: "actions",
+          reply: `已将第 ${scopedRefM[1]} 页第 ${scopedRefM[2]} 段中的「${scopedRepM[1].trim()}」替换为「${scopedRepM[2].trim()}」。`,
+          actions: [{
+            action: "replace_text",
+            target: scopedRefM[3],
+            page: Number(scopedRefM[1]),
+            find: scopedRepM[1].trim(),
+            replace: scopedRepM[2].trim()
+          }],
+          deterministic: true
+        };
+      }
+    }
     if (hasCompoundConnector(q) && !/版记|红头/.test(q) && !/^(?:请|帮我)?(?:把|将)\s*[「『“"']/.test(q)) {
       const rawClauses = q.split(/[，；;。]+|(?:并且|然后|同时|再把|并把)/).map((s) => s.replace(/^(?:并且|然后|同时|再|并|且|请|帮我)+/, "").trim()).filter(Boolean);
       if (rawClauses.length >= 2 && rawClauses.length <= 8) {
@@ -975,6 +1140,369 @@ ${innerObjs}
       notes.push("未要求红头，已自动关闭 redHeader 并清空红头字段");
     }
     return { schema: next, notes };
+  }
+
+  // ofd-editor/agent/scope-resolver.js
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+  function resolveActionScope(act, opts = {}) {
+    const pageCount = Math.max(1, Number(opts.pageCount) || 1);
+    const resolveId = typeof opts.resolveTargetId === "function" ? opts.resolveTargetId : (v) => String(v || "").replace(/^#/, "").trim();
+    const rawId = act.targetId || act.id || (act.target != null && /^#?\d+$/.test(String(act.target).trim()) ? act.target : "");
+    const targetId = rawId ? resolveId(rawId) : "";
+    const pageIndex = act.page != null && Number(act.page) >= 1 ? clamp(Number(act.page) - 1, 0, pageCount - 1) : null;
+    const paraIndex = act.paraIndex != null && Number(act.paraIndex) >= 1 ? Number(act.paraIndex) : null;
+    return { targetId, pageIndex, paraIndex };
+  }
+  function filterFindHitsByScope(hits, scope, pageParaIdLookup = null) {
+    if (!Array.isArray(hits) || !hits.length) return [];
+    if (!scope || !scope.targetId && scope.pageIndex == null && scope.paraIndex == null) {
+      return hits;
+    }
+    const { targetId, pageIndex, paraIndex } = scope;
+    return hits.filter((m) => {
+      if (pageIndex != null && m.pageIndex !== pageIndex) return false;
+      const ids = Array.isArray(m.blockIds) ? m.blockIds.map(String) : [];
+      if (targetId && !ids.includes(String(targetId))) return false;
+      if (paraIndex != null && typeof pageParaIdLookup === "function") {
+        const targetParaIds = pageParaIdLookup(m.pageIndex, paraIndex);
+        if (Array.isArray(targetParaIds) && targetParaIds.length) {
+          if (!ids.some((id) => targetParaIds.includes(String(id)))) return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  // ofd-editor/agent/tools-schema.js
+  var AGENT_TOOLS_SCHEMA = [
+    {
+      type: "function",
+      function: {
+        name: "edit_text",
+        description: "修改页面可见文字：替换词语/段内续写、设置局部文字样式（仅粗斜体/字色/字号/字体，严禁用于下划线/删除线/高亮）、删除段落、文末追加或指定段后插入新段。指定段落时必须传 target(段落id) 限定范围。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["replace", "style", "delete_paragraph", "append_paragraph", "insert_after"] },
+            find: { type: "string", description: "原文精确子串（replace/style 必填）" },
+            replace: { type: "string", description: "替换后的新文字（replace 必填）" },
+            text: { type: "string", description: "新段落内容（append_paragraph/insert_after 必填）" },
+            target: { type: "string", description: '目标段落 ID（如 "21"），用于限定作用域或定位段落' },
+            page: { type: "integer", description: "1-based 目标页码（可选）" },
+            paraIndex: { type: "integer", description: "1-based 页内段落序号（可选）" },
+            bold: { type: "boolean" },
+            italic: { type: "boolean" },
+            color: { type: "string", description: "十六进制颜色如 #dc2626" },
+            size: { type: "number", description: "字号（单位 mm：五号3.7/小四4.23/四号4.94/三号5.64/二号7.76）" },
+            fontName: { type: "string", description: "SimSun/SimHei/KaiTi/FangSong/Microsoft YaHei" }
+          },
+          required: ["op"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "format_paragraph",
+        description: "调整段落排版样式（字体/字号/对齐/首行缩进/行高/相对对齐/层级）、一键 GB/T 9704 国标公文规范排版，或全文防重叠重排。只传用户提及的变更字段，切勿擅改未提及样式。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["format", "normalize_gb9704", "relayout"] },
+            target: { type: "string", description: '段落 ID（如 "80"）、"first"、"last"、"all" 或原文片段' },
+            page: { type: "integer" },
+            paraIndex: { type: "integer" },
+            fontName: { type: "string" },
+            size: { type: "number", description: "字号（mm）" },
+            bold: { type: "boolean" },
+            italic: { type: "boolean" },
+            color: { type: "string" },
+            align: { type: "string", enum: ["left", "center", "right"] },
+            firstLineIndentChars: { type: "number", description: "首行缩进字符数（如 2）" },
+            lineHeight: { type: "number", description: "行高倍数（如 1.5）" },
+            alignTo: { type: "string", description: '参考段："prev" | "next" | "first" | 参考段文字' },
+            edge: { type: "string", enum: ["left", "right", "center", "width"] },
+            matchWidth: { type: "boolean", description: "是否与参考段宽度一致" },
+            flowMode: { type: "string", enum: ["parallel", "above", "below"] },
+            gap: { type: "number", description: "重排段间距 mm（默认 3.2）" }
+          },
+          required: ["op"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "annotate_text",
+        description: "文字批注与脱敏：添加高亮、下划线、删除线、敏感词涂黑脱敏、便签批注，或清除批注（不删水印/页眉页脚/页码）。支持传 target(段落id) 或 page 限定标注范围。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["highlight", "underline", "strikeout", "redact", "add_note", "clear"] },
+            find: { type: "string", description: "要标注或涂黑的原文精确子串" },
+            text: { type: "string", description: "便签内容（add_note 必填）" },
+            target: { type: "string", description: "限定段落 ID（可选）" },
+            page: { type: "integer" },
+            paraIndex: { type: "integer" },
+            color: { type: "string", description: "标注颜色，如 #ffdd00 / #dc2626 / #000000" },
+            category: { type: "string", enum: ["all", "highlight", "drawing", "note"] },
+            id: { type: "string", description: "单条批注 ID（clear 可选）" }
+          },
+          required: ["op"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "decorate_page",
+        description: "页面装饰与公文要素：水印、页眉页脚、页码（均支持增量修改与 scope/pages）、顶部国标红头（带五角星红线）、末页底部国标版记（抄送+印发机关/日期）。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: {
+              type: "string",
+              enum: [
+                "add_watermark",
+                "remove_watermark",
+                "add_header_footer",
+                "remove_header_footer",
+                "add_page_numbers",
+                "remove_page_numbers",
+                "add_red_header",
+                "add_footer_record"
+              ]
+            },
+            text: { type: "string", description: "水印文字" },
+            size: { type: "number", description: "字号 mm（大水印默认 14）" },
+            color: { type: "string" },
+            opacity: { type: "number", description: "不透明度 0.05~1（透明60%对应0.4）" },
+            angle: { type: "number", description: "水印旋转角度（默认 -45）" },
+            scope: { type: "string", enum: ["all", "odd", "even", "custom"] },
+            pages: { type: "string", description: '自定义页码如 "2" 或 "1-3"' },
+            headerLeft: { type: "string" },
+            headerCenter: { type: "string" },
+            headerRight: { type: "string" },
+            footerLeft: { type: "string" },
+            footerCenter: { type: "string" },
+            footerRight: { type: "string" },
+            format: { type: "string", enum: ["page-n-of-total", "page-n", "n-of-total", "dash-n", "1"] },
+            position: { type: "string", enum: ["bottom-center", "bottom-left", "bottom-right", "top-left", "top-center", "top-right"] },
+            startNum: { type: "integer" },
+            skipFirstPage: { type: "boolean" },
+            issuer: { type: "string", description: "红头发文机关名称" },
+            docNumber: { type: "string", description: "红头发文字号" },
+            withStar: { type: "boolean", description: "红头分隔线是否带居中红星" },
+            cc: { type: "string", description: "版记抄送机关（留空则为单行版记）" },
+            printOrg: { type: "string", description: "版记印发机关" },
+            printDate: { type: "string", description: "版记印发日期" },
+            page: { type: "integer" }
+          },
+          required: ["op"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "insert_element",
+        description: "在文档中插入表格、水平分隔线或矩形/高亮/遮盖框。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["table", "line", "rect"] },
+            rows: { type: "array", items: { type: "array", items: { type: "string" } } },
+            preset: { type: "string", enum: ["rect", "highlight", "redact"] },
+            page: { type: "integer" },
+            x: { type: "number" },
+            y: { type: "number" },
+            w: { type: "number" },
+            h: { type: "number" },
+            color: { type: "string" },
+            lineWidth: { type: "number" },
+            size: { type: "number" }
+          },
+          required: ["op"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "manage_object",
+        description: "操作页面上的图片或图形对象（调整图层顺序、修改位置尺寸或删除），objId 来自上下文 pages[i].images / shapes。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["reorder", "move_resize", "delete"] },
+            objId: { type: "string" },
+            page: { type: "integer" },
+            order: { type: "string", enum: ["front", "back", "forward", "backward"] },
+            x: { type: "number" },
+            y: { type: "number" },
+            w: { type: "number" },
+            h: { type: "number" }
+          },
+          required: ["op", "objId"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "manage_pages",
+        description: "页面级管理：旋转页面、新增空白页、删除页、移动调序或跳转至指定页。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: ["rotate", "add_blank", "delete", "move", "go_to"] },
+            page: { type: "integer" },
+            deg: { type: "integer", description: "旋转角度（90 / -90 / 180）" },
+            scope: { type: "string", enum: ["custom", "all"] },
+            from: { type: "integer" },
+            to: { type: "integer" }
+          },
+          required: ["op"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "doc_control",
+        description: "文档级操作：生成全新公文（默认 redHeader=false，仅明确要求红头时为 true）、新建空白文档、全文查找/清除、撤销/重做、缩放、导出/打印、合规检测、剥离签章、只读/视图切换、更新元数据。",
+        parameters: {
+          type: "object",
+          properties: {
+            op: {
+              type: "string",
+              enum: [
+                "generate_doc",
+                "new_blank",
+                "find",
+                "clear_find",
+                "undo",
+                "redo",
+                "zoom",
+                "export",
+                "check_compliance",
+                "strip_signatures",
+                "set_read_only",
+                "set_view",
+                "update_metadata"
+              ]
+            },
+            schema: {
+              type: "object",
+              description: "generate_doc 时的公文结构：{ docType, redHeader, issuer, docNumber, title, recipient, body:[{type,text,rows}], attachments, signature:{org,date}, footerRecord:{cc,printOrg,printDate} }"
+            },
+            title: { type: "string" },
+            author: { type: "string" },
+            query: { type: "string" },
+            steps: { type: "integer" },
+            zoom: { type: "string" },
+            format: { type: "string", enum: ["ofd", "pdf", "archive", "print"] },
+            readOnly: { type: "boolean" },
+            showMargins: { type: "boolean" },
+            showRuler: { type: "boolean" },
+            showLineNumbers: { type: "boolean" },
+            showParagraphNumbers: { type: "boolean" },
+            drawer: { type: "string", enum: ["nav", "objects", "annot", "info", "ai", "none"] }
+          },
+          required: ["op"]
+        }
+      }
+    }
+  ];
+  function expandToolCallsToActions(toolCalls = [], assistantText = "") {
+    const actions = [];
+    let generateSchema = null;
+    for (const tc of toolCalls || []) {
+      if (!tc || !tc.function || !tc.function.name) continue;
+      const fnName = String(tc.function.name).trim();
+      let args = {};
+      if (typeof tc.function.arguments === "string") {
+        try {
+          args = JSON.parse(tc.function.arguments || "{}");
+        } catch (_) {
+          continue;
+        }
+      } else if (tc.function.arguments && typeof tc.function.arguments === "object") {
+        args = tc.function.arguments;
+      }
+      const op = String(args.op || "").trim();
+      const rest = { ...args };
+      delete rest.op;
+      if (fnName === "edit_text") {
+        if (op === "replace") actions.push({ action: "replace_text", ...rest });
+        else if (op === "style") actions.push({ action: "style_text", ...rest });
+        else if (op === "delete_paragraph") actions.push({ action: "delete_paragraph", ...rest });
+        else if (op === "append_paragraph") actions.push({ action: "append_paragraph", ...rest });
+        else if (op === "insert_after") actions.push({ action: "insert_text_after", ...rest });
+      } else if (fnName === "format_paragraph") {
+        if (op === "normalize_gb9704") actions.push({ action: "normalize_gb9704" });
+        else if (op === "relayout") actions.push({ action: "relayout_document", gap: rest.gap || 3.2 });
+        else actions.push({ action: "format_paragraph", ...rest });
+      } else if (fnName === "annotate_text") {
+        if (op === "highlight" || op === "underline" || op === "strikeout") {
+          actions.push({ action: "annotate_text", kind: op, ...rest });
+        } else if (op === "redact") {
+          actions.push({ action: "redact_text", ...rest });
+        } else if (op === "add_note") {
+          actions.push({ action: "add_note", ...rest });
+        } else if (op === "clear") {
+          actions.push({ action: "clear_annotations", ...rest });
+        }
+      } else if (fnName === "decorate_page") {
+        const map = {
+          add_watermark: "add_watermark",
+          remove_watermark: "remove_watermark",
+          add_header_footer: "add_header_footer",
+          remove_header_footer: "remove_header_footer",
+          add_page_numbers: "add_page_numbers",
+          remove_page_numbers: "remove_page_numbers",
+          add_red_header: "add_red_header",
+          add_footer_record: "add_footer_record"
+        };
+        if (map[op]) actions.push({ action: map[op], ...rest });
+      } else if (fnName === "insert_element") {
+        if (op === "table") actions.push({ action: "append_table", ...rest });
+        else if (op === "line") actions.push({ action: "insert_line", ...rest });
+        else if (op === "rect") actions.push({ action: "insert_rect", ...rest });
+      } else if (fnName === "manage_object") {
+        if (op === "reorder") actions.push({ action: "reorder_object", ...rest });
+        else if (op === "move_resize") actions.push({ action: "update_object_geometry", ...rest });
+        else if (op === "delete") actions.push({ action: "delete_object", ...rest });
+      } else if (fnName === "manage_pages") {
+        if (op === "rotate") actions.push({ action: "rotate_page", ...rest });
+        else if (op === "add_blank") actions.push({ action: "add_blank_page" });
+        else if (op === "delete") actions.push({ action: "delete_page", ...rest });
+        else if (op === "move") actions.push({ action: "move_page", ...rest });
+        else if (op === "go_to") actions.push({ action: "go_to_page", ...rest });
+      } else if (fnName === "doc_control") {
+        if (op === "generate_doc") {
+          generateSchema = rest.schema || (rest.title && rest.body ? rest : null);
+        } else if (op === "new_blank") actions.push({ action: "new_blank_doc", ...rest });
+        else if (op === "find") actions.push({ action: "find_text", ...rest });
+        else if (op === "clear_find") actions.push({ action: "clear_find" });
+        else if (op === "undo") actions.push({ action: "undo", ...rest });
+        else if (op === "redo") actions.push({ action: "redo", ...rest });
+        else if (op === "zoom") actions.push({ action: "set_zoom", ...rest });
+        else if (op === "export") actions.push({ action: "export_document", ...rest });
+        else if (op === "check_compliance") actions.push({ action: "check_compliance" });
+        else if (op === "strip_signatures") actions.push({ action: "strip_signatures" });
+        else if (op === "set_read_only") actions.push({ action: "set_read_only", ...rest });
+        else if (op === "set_view") actions.push({ action: "set_view_options", ...rest });
+        else if (op === "update_metadata") actions.push({ action: "update_metadata", ...rest });
+      }
+    }
+    const reply = String(assistantText || "").trim();
+    if (generateSchema) {
+      return { mode: "generate", schema: generateSchema, reply: reply || "已按要求生成新公文文档。" };
+    }
+    return { mode: "actions", actions, reply: reply || "已按指令执行文档操作。" };
   }
 
   // ofd-editor/core/history.js
@@ -2877,6 +3405,7 @@ $&`);
           if (subRects.length > 0) rects = subRects;
         }
         let extractedColor = "";
+        let extractedText = "";
         if (Array.isArray(s.objects) && s.objects.length > 0) {
           const firstObj = s.objects[0];
           const rawCol = firstObj && (firstObj.fillColor || firstObj.strokeColor) || null;
@@ -2886,6 +3415,15 @@ $&`);
             const toHex = (v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0))).toString(16).padStart(2, "0");
             extractedColor = `#${toHex(rawCol.value[0])}${toHex(rawCol.value[1])}${toHex(rawCol.value[2])}`;
           }
+          const textParts = [];
+          for (const obj of s.objects) {
+            if (obj && Array.isArray(obj.textCodes)) {
+              for (const tc of obj.textCodes) {
+                if (tc && tc.text) textParts.push(String(tc.text));
+              }
+            }
+          }
+          extractedText = textParts.join("").trim();
         }
         list.push({
           id: String(s.id || ""),
@@ -2898,6 +3436,8 @@ $&`);
           subtypeLabel: cls.subtypeLabel,
           badgeStyle: cls.badgeStyle,
           color: extractedColor,
+          text: extractedText,
+          parameters: s.parameters || null,
           creator: s.creator || "",
           lastModDate: s.lastModDate || "",
           remark: s.remark || "",
@@ -3153,12 +3693,37 @@ $&`);
           }
         }
       }
+      const annotBlockRe = new RegExp(
+        `\\s*<((?:[a-zA-Z_][\\w.-]*:)?Annot)\\b([^>]*)>([\\s\\S]*?)</\\1>`,
+        "g"
+      );
+      for (let i = 0; i < this.pages.length; i++) {
+        if (targetPageSet && !targetPageSet.has(i)) continue;
+        const annotPath = await this._resolvePageAnnotPath(i, "");
+        if (!annotPath) continue;
+        const axml = await this.readText(annotPath);
+        if (!axml || !/PageHeaderFooter/i.test(axml)) continue;
+        let changed = false;
+        const nextAxml = axml.replace(annotBlockRe, (full, _tag, attrs, body) => {
+          if (!/\bSubtype=["']PageHeaderFooter["']/i.test(attrs)) return full;
+          const isPn = /PageNumber\|/i.test(body) || /Name=["']ofd_role["'][^>]*>\s*page-number\s*</i.test(body);
+          const blockKind = isPn ? "page-number" : "header-footer";
+          if (blockKind !== kind) return full;
+          changed = true;
+          return "";
+        });
+        if (changed) {
+          this.writeText(annotPath, nextAxml);
+          touchedPages.add(i);
+        }
+      }
       return touchedPages.size;
     }
     /**
-     * 按 GB/T 33190-2016 §7.5 & §7.7 标准模板页机制写入页眉页脚或页码：
-     * - 静态内容自动去重复用同一个 TemplatePage；
-     * - 动态内容（含页码/总页数变化）按内容自动分配独立 TemplatePage 并由目标页 Template 引用。
+     * 双向兼容模式写入页眉页脚或页码：
+     * - 清理目标页已有的 WPS/数科 Subtype="PageHeaderFooter" 注释及历史 TemplatePage（OFD_HeaderFooter / OFD_PageNumber）；
+     * - 按 WPS / 数科（Suwell OFD Reader）通用协议写入 Page_X/Annotation.xml（Type="Watermark" Subtype="PageHeaderFooter" + 完整 Parameters + 逐字 DeltaX），
+     *   使本编辑器与 WPS / 数科阅读器均可原生识别、编辑与删除页眉页脚及页码。
      */
     async setTemplateOverlay(kind, pageEntries, spec, replaceExisting = false) {
       if (replaceExisting) {
@@ -3166,44 +3731,25 @@ $&`);
       } else if (pageEntries.length) {
         await this.removeTemplateOverlay(kind, new Set(pageEntries.map((e) => e.pageIndex)));
       }
-      const tplName = this._templateOverlayName(kind);
-      const zOrder = kind === "page-number" ? "Foreground" : "Background";
       const fontId = await this.ensureFont(spec.fontName || "SimSun");
-      const docXml = await this.readText(this.docPath);
-      const p = detectPrefix(docXml);
-      const nsDecl = p ? `xmlns:${p.slice(0, -1)}="${OFD_NS}"` : `xmlns="${OFD_NS}"`;
-      const cache = /* @__PURE__ */ new Map();
+      const pageRangeStr = pageEntries.map((e) => e.pageIndex).join(",");
+      const closeRe = new RegExp(`</${tagPattern("PageAnnot")}>`);
       const createdIds = [];
       for (const entry of pageEntries) {
         const box = entry.box || { x: 0, y: 0, w: 210, h: 297 };
         const items = entry.items || [];
         if (!items.length) continue;
-        const sig = `${fmt2(box.w)}x${fmt2(box.h)}|${JSON.stringify(items)}`;
-        let tplId = cache.get(sig);
-        if (!tplId) {
-          tplId = this.allocId();
-          const layerId = this.allocId();
-          const innerObjs = this._buildOverlayItemsXml(p, fontId, box, items, spec, tplName);
-          if (!innerObjs) continue;
-          const tplXml = `<?xml version="1.0" encoding="UTF-8"?>
-<${p}Page ${nsDecl}>
-  <${p}Area>
-    <${p}PhysicalBox>0 0 ${fmt2(box.w)} ${fmt2(box.h)}</${p}PhysicalBox>
-  </${p}Area>
-  <${p}Content>
-    <${p}Layer ID="${layerId}" Type="${zOrder}">
-${innerObjs}
-    </${p}Layer>
-  </${p}Content>
-</${p}Page>
-`;
-          const relLoc = `Tpls/Tpl_${kind === "page-number" ? "PN" : "HF"}_${tplId}/Content.xml`;
-          this.writeText(joinPath(this.docDir, relLoc), tplXml);
-          await this._insertTemplatePageInDoc(tplId, tplName, zOrder, relLoc);
-          cache.set(sig, tplId);
-          createdIds.push(tplId);
-        }
-        await this._attachTemplateToPage(entry.pageIndex, tplId, zOrder);
+        const { path, xml } = await this.ensurePageAnnotFile(entry.pageIndex);
+        const p = detectPrefix(xml);
+        const built = buildPageHeaderFooterAnnotsXml(p, () => this.allocId(), fontId, box, items, {
+          ...spec,
+          kind,
+          pageRangeStr
+        });
+        if (!built.xml) continue;
+        const updated = xml.replace(closeRe, built.xml + "\n$&");
+        this.writeText(path, updated);
+        for (const id of built.ids) createdIds.push(id);
       }
       return createdIds;
     }
@@ -5728,7 +6274,7 @@ ${pg.objects.join("\n")}
 
   // ofd-editor/ui/svg-text-editor.js
   var SVG_NS = "http://www.w3.org/2000/svg";
-  function clamp(v, min, max) {
+  function clamp2(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
   function parseTranslate(transformStr) {
@@ -5748,9 +6294,9 @@ ${pg.objects.join("\n")}
     }
     const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s);
     if (!m) return "#000000";
-    const r = clamp(parseInt(m[1], 10) || 0, 0, 255);
-    const g = clamp(parseInt(m[2], 10) || 0, 0, 255);
-    const b = clamp(parseInt(m[3], 10) || 0, 0, 255);
+    const r = clamp2(parseInt(m[1], 10) || 0, 0, 255);
+    const g = clamp2(parseInt(m[2], 10) || 0, 0, 255);
+    const b = clamp2(parseInt(m[3], 10) || 0, 0, 255);
     return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
   }
   function ensureCaretStyle() {
@@ -6239,7 +6785,7 @@ ${pg.objects.join("\n")}
       const ln = this.lines[this.focus.line] || this.lines[0];
       const size = this.model.size || 4.2;
       if (!ln) return { x: this.box.x, top: this.box.y, bot: this.box.y + size };
-      const col = clamp(this.focus.col, 0, ln.chars.length);
+      const col = clamp2(this.focus.col, 0, ln.chars.length);
       let x = ln.startX;
       if (col > 0 && ln.chars.length > 0) {
         const prev = ln.chars[col - 1];
@@ -6304,7 +6850,7 @@ ${pg.objects.join("\n")}
     _getActiveCharStyle() {
       const ln = this.lines[this.focus.line] || this.lines[0];
       if (ln && ln.chars.length > 0) {
-        const idx = clamp(this.focus.col > 0 ? this.focus.col - 1 : 0, 0, ln.chars.length - 1);
+        const idx = clamp2(this.focus.col > 0 ? this.focus.col - 1 : 0, 0, ln.chars.length - 1);
         return { ...ln.chars[idx].style };
       }
       const m = this.model;
@@ -6474,7 +7020,7 @@ ${pg.objects.join("\n")}
     }
     _moveVertical(delta, extend) {
       const cg = this._getCaretGeom();
-      const nextLine = clamp(this.focus.line + delta, 0, this.lines.length - 1);
+      const nextLine = clamp2(this.focus.line + delta, 0, this.lines.length - 1);
       const ln = this.lines[nextLine];
       let bestCol = ln.chars.length;
       for (let c = 0; c < ln.chars.length; c++) {
@@ -6548,7 +7094,7 @@ ${pg.objects.join("\n")}
         italic: style.italic,
         cssFamily: style.fontFamily
       });
-      const col = clamp(this.focus.col, 0, ln.chars.length);
+      const col = clamp2(this.focus.col, 0, ln.chars.length);
       let insertX = ln.startX;
       if (col > 0 && ln.chars.length > 0) {
         const prev = ln.chars[col - 1];
@@ -6686,7 +7232,7 @@ ${pg.objects.join("\n")}
       if (!this._isCollapsed()) this._deleteSelection();
       const li = this.focus.line;
       const ln = this.lines[li];
-      const col = clamp(this.focus.col, 0, ln.chars.length);
+      const col = clamp2(this.focus.col, 0, ln.chars.length);
       const tail = ln.chars.splice(col);
       ln.dirty = true;
       const newY = ln.y + this.lineStep;
@@ -6882,7 +7428,7 @@ ${pg.objects.join("\n")}
             italic: st.italic,
             cssFamily: st.fontFamily
           });
-          const col = clamp(this.focus.col, 0, items.length);
+          const col = clamp2(this.focus.col, 0, items.length);
           let cx = ln.startX;
           if (col > 0 && items.length > 0) {
             const prev = items[col - 1];
@@ -6944,14 +7490,14 @@ ${pg.objects.join("\n")}
         const dxMm = (ev.clientX - startX) / this.scale;
         const dyMm = (ev.clientY - startY) / this.scale;
         const rawBox = {
-          x: clamp(origBox.x + dxMm, 0, Math.max(0, this.slot.box.w - 4)),
-          y: clamp(origBox.y + dyMm, 0, Math.max(0, this.slot.box.h - 4)),
+          x: clamp2(origBox.x + dxMm, 0, Math.max(0, this.slot.box.w - 4)),
+          y: clamp2(origBox.y + dyMm, 0, Math.max(0, this.slot.box.h - 4)),
           w: this.box.w,
           h: this.box.h
         };
         const snap = computeSnapForMove(rawBox, snapTargets, 1.6, !ev.altKey);
-        this.box.x = clamp(snap.x, 0, Math.max(0, this.slot.box.w - 4));
-        this.box.y = clamp(snap.y, 0, Math.max(0, this.slot.box.h - 4));
+        this.box.x = clamp2(snap.x, 0, Math.max(0, this.slot.box.w - 4));
+        this.box.y = clamp2(snap.y, 0, Math.max(0, this.slot.box.h - 4));
         renderSnapGuides(this.slot.overlayEl, snap.guides, this.scale);
         const realDx = this.box.x - origBox.x;
         const realDy = this.box.y - origBox.y;
@@ -7002,15 +7548,15 @@ ${pg.objects.join("\n")}
         let ny = origBox.y;
         let nw = origBox.w;
         let nh = origBox.h;
-        if (dir.includes("e")) nw = clamp(origBox.w + dxMm, minW, this.slot.box.w - origBox.x - 1);
-        if (dir.includes("s")) nh = clamp(origBox.h + dyMm, minH, this.slot.box.h - origBox.y - 1);
+        if (dir.includes("e")) nw = clamp2(origBox.w + dxMm, minW, this.slot.box.w - origBox.x - 1);
+        if (dir.includes("s")) nh = clamp2(origBox.h + dyMm, minH, this.slot.box.h - origBox.y - 1);
         if (dir.includes("w")) {
-          const shift = clamp(dxMm, -origBox.x, origBox.w - minW);
+          const shift = clamp2(dxMm, -origBox.x, origBox.w - minW);
           nx = origBox.x + shift;
           nw = origBox.w - shift;
         }
         if (dir.includes("n")) {
-          const shift = clamp(dyMm, -origBox.y, origBox.h - minH);
+          const shift = clamp2(dyMm, -origBox.y, origBox.h - minH);
           ny = origBox.y + shift;
           nh = origBox.h - shift;
         }
@@ -7759,7 +8305,7 @@ ${pg.objects.join("\n")}
             const newSz = Number(patch.size);
             this.model.size = newSz;
             if (newSz > 0) {
-              const ratio = this.isFreeBox ? 1.32 : clamp(this.lineStep / oldSz, 1.35, 1.85);
+              const ratio = this.isFreeBox ? 1.32 : clamp2(this.lineStep / oldSz, 1.35, 1.85);
               this.lineStep = newSz * ratio;
             }
           }
@@ -8173,7 +8719,36 @@ ${pg.objects.join("\n")}
       return out;
     },
     getLastHeaderFooterConfig() {
-      return this._lastHeaderFooterConfig ? { ...this._lastHeaderFooterConfig } : null;
+      if (this._lastHeaderFooterConfig) return { ...this._lastHeaderFooterConfig };
+      if (!this.session) return null;
+      const hf = this.session.getAnnotations().find(
+        (a) => a.category === "header-footer" && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k))
+      );
+      if (!hf) return null;
+      const pm = hf.parameters;
+      const stripWpsText = (v) => {
+        const s = String(v || "").trim();
+        const m = /^Text\|([\s\S]*?)~?$/i.exec(s);
+        return m ? m[1] : s.replace(/~$/, "");
+      };
+      const pt = Number(pm.FontSize);
+      return {
+        headerLeft: stripWpsText(pm.headerleftstr),
+        headerCenter: stripWpsText(pm.headercenterstr),
+        headerRight: stripWpsText(pm.headerrightstr),
+        footerLeft: stripWpsText(pm.footerleftstr),
+        footerCenter: stripWpsText(pm.footercenterstr),
+        footerRight: stripWpsText(pm.footerrightstr),
+        fontName: pm.FontName || "SimSun",
+        size: Number.isFinite(pt) && pt > 0 ? Number((pt / 72 * 25.4).toFixed(2)) : 3.2,
+        color: hf.color || "#475569",
+        marginTop: Number.isFinite(Number(pm.topmargin)) ? Number(Number(pm.topmargin).toFixed(1)) : 12,
+        marginBottom: Number.isFinite(Number(pm.bottommargin)) ? Number(Number(pm.bottommargin).toFixed(1)) : 12,
+        marginLeft: Number.isFinite(Number(pm.leftmargin)) ? Number(Number(pm.leftmargin).toFixed(1)) : 20,
+        marginRight: Number.isFinite(Number(pm.rightmargin)) ? Number(Number(pm.rightmargin).toFixed(1)) : 20,
+        scope: "all",
+        pages: ""
+      };
     },
     hasHeaderFooter() {
       if (!this.session) return false;
@@ -8182,7 +8757,7 @@ ${pg.objects.join("\n")}
       return this.session.getAnnotations().some((a) => a.category === "header-footer");
     },
     /**
-     * 添加或更新页眉页脚：按 GB/T 33190-2016 §7.5 & §7.7 标准模板页（TemplatePage）写入
+     * 添加或更新页眉页脚：双向兼容模式（写入 WPS/数科可识别的 Subtype="PageHeaderFooter" 注释，并自动清理历史 TemplatePage）
      * 支持页眉左/中/右、页脚左/中/右、字体属性、上下左右页边距、页面范围
      */
     async addHeaderFooter(opts = {}, replaceExisting = false) {
@@ -8228,12 +8803,12 @@ ${pg.objects.join("\n")}
         const slot = this.pageSlots[pi];
         const pb = slot && slot.box || { w: 210, h: 297 };
         const items = [
-          { vPos: "top", hAlign: "left", text: fmtVars(cfg.headerLeft, pi) },
-          { vPos: "top", hAlign: "center", text: fmtVars(cfg.headerCenter, pi) },
-          { vPos: "top", hAlign: "right", text: fmtVars(cfg.headerRight, pi) },
-          { vPos: "bottom", hAlign: "left", text: fmtVars(cfg.footerLeft, pi) },
-          { vPos: "bottom", hAlign: "center", text: fmtVars(cfg.footerCenter, pi) },
-          { vPos: "bottom", hAlign: "right", text: fmtVars(cfg.footerRight, pi) }
+          { vPos: "top", hAlign: "left", text: fmtVars(cfg.headerLeft, pi), rawText: cfg.headerLeft },
+          { vPos: "top", hAlign: "center", text: fmtVars(cfg.headerCenter, pi), rawText: cfg.headerCenter },
+          { vPos: "top", hAlign: "right", text: fmtVars(cfg.headerRight, pi), rawText: cfg.headerRight },
+          { vPos: "bottom", hAlign: "left", text: fmtVars(cfg.footerLeft, pi), rawText: cfg.footerLeft },
+          { vPos: "bottom", hAlign: "center", text: fmtVars(cfg.footerCenter, pi), rawText: cfg.footerCenter },
+          { vPos: "bottom", hAlign: "right", text: fmtVars(cfg.footerRight, pi), rawText: cfg.footerRight }
         ].filter((it) => it.text);
         if (items.length) {
           pageEntries.push({
@@ -8298,7 +8873,42 @@ ${pg.objects.join("\n")}
       return removed;
     },
     getLastPageNumberConfig() {
-      return this._lastPageNumberConfig ? { ...this._lastPageNumberConfig } : null;
+      if (this._lastPageNumberConfig) return { ...this._lastPageNumberConfig };
+      if (!this.session) return null;
+      const pn = this.session.getAnnotations().find(
+        (a) => a.category === "page-number" && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k))
+      );
+      if (!pn) return null;
+      const pm = pn.parameters;
+      let vPos = "bottom";
+      let hAlign = "center";
+      let startNumber = 1;
+      for (const [k, v] of Object.entries(pm)) {
+        const m = /^(header|footer)(left|center|right)str$/i.exec(k);
+        if (m && /PageNumber\|/i.test(String(v))) {
+          vPos = m[1].toLowerCase() === "header" ? "top" : "bottom";
+          hAlign = m[2].toLowerCase();
+          const nm = /PageNumber\|\d+\|\d+\|(\d+)/i.exec(String(v));
+          if (nm) startNumber = Math.max(1, parseInt(nm[1], 10));
+        }
+      }
+      const pt = Number(pm.FontSize);
+      return {
+        format: /^\d+$/.test(pn.text || "") ? "1" : "page-n-of-total",
+        startNumber,
+        skipFirst: false,
+        vPos,
+        hAlign,
+        fontName: pm.FontName || "SimSun",
+        size: Number.isFinite(pt) && pt > 0 ? Number((pt / 72 * 25.4).toFixed(2)) : 3.2,
+        color: pn.color || "#475569",
+        marginTop: Number.isFinite(Number(pm.topmargin)) ? Number(Number(pm.topmargin).toFixed(1)) : 12,
+        marginBottom: Number.isFinite(Number(pm.bottommargin)) ? Number(Number(pm.bottommargin).toFixed(1)) : 12,
+        marginLeft: Number.isFinite(Number(pm.leftmargin)) ? Number(Number(pm.leftmargin).toFixed(1)) : 20,
+        marginRight: Number.isFinite(Number(pm.rightmargin)) ? Number(Number(pm.rightmargin).toFixed(1)) : 20,
+        scope: "all",
+        pages: ""
+      };
     },
     hasPageNumbers() {
       if (!this.session) return false;
@@ -8307,7 +8917,7 @@ ${pg.objects.join("\n")}
       return this.session.getAnnotations().some((a) => a.category === "page-number");
     },
     /**
-     * 添加或更新页码：按 GB/T 33190-2016 §7.5 & §7.7 标准模板页（TemplatePage）写入
+     * 添加或更新页码：双向兼容模式（写入 WPS/数科可识别的 Subtype="PageHeaderFooter" + PageNumber| 参数，并自动清理历史 TemplatePage）
      * 支持格式、起始页码、首页不显示、顶部/底部、左/中/右、字体属性、页边距与页面范围
      */
     async addPageNumbers(opts = {}, replaceExisting = false) {
@@ -8382,7 +8992,11 @@ ${pg.objects.join("\n")}
           marginTop: cfg.marginTop,
           marginBottom: cfg.marginBottom,
           marginLeft: cfg.marginLeft,
-          marginRight: cfg.marginRight
+          marginRight: cfg.marginRight,
+          startNumber: cfg.startNumber,
+          format: cfg.format,
+          vPos: cfg.vPos,
+          hAlign: cfg.hAlign
         },
         replaceExisting
       );
@@ -8426,7 +9040,7 @@ ${pg.objects.join("\n")}
   };
 
   // ofd-editor/ui/search-replace.js
-  function clamp2(v, min, max) {
+  function clamp3(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
   var searchReplaceMethods = {
@@ -8447,7 +9061,7 @@ ${pg.objects.join("\n")}
       this._clearFindLayerEls();
       const matches = this._findMatches || [];
       if (!matches.length) return;
-      const activeIdx = clamp2(this._findIndex, 0, matches.length - 1);
+      const activeIdx = clamp3(this._findIndex, 0, matches.length - 1);
       this._findIndex = activeIdx;
       const active = matches[activeIdx];
       if (scrollToActive && active && this.pageSlots[active.pageIndex]) {
@@ -8699,15 +9313,24 @@ ${pg.objects.join("\n")}
       const matchCase = Boolean(opts.matchCase);
       const needle = matchCase ? q : q.toLowerCase();
       const rep = String(replacement);
+      const targetId = opts.targetId ? String(opts.targetId).replace(/^#/, "").trim() : "";
+      const targetPageIdx = opts.pageIndex != null ? clamp3(Number(opts.pageIndex), 0, this.session.pages.length - 1) : null;
+      const targetParaIdx = opts.paraIndex != null && Number(opts.paraIndex) >= 1 ? Number(opts.paraIndex) - 1 : null;
       let replaced = 0;
       const touchedPages = /* @__PURE__ */ new Set();
       const idMap = /* @__PURE__ */ new Map();
       let firstHit = null;
-      for (let pi = 0; pi < this.session.pages.length; pi++) {
+      const pageIndices = targetPageIdx != null ? [targetPageIdx] : Array.from({ length: this.session.pages.length }, (_, i) => i);
+      for (const pi of pageIndices) {
         const parsed = await this._ensurePageParsed(pi);
         if (!parsed) continue;
-        const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+        let blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+        if (targetParaIdx != null) {
+          blocks = blocks.slice().sort((a, b) => Math.abs((a.box?.y || 0) - (b.box?.y || 0)) > 2 ? (a.box?.y || 0) - (b.box?.y || 0) : (a.box?.x || 0) - (b.box?.x || 0));
+          blocks = blocks[targetParaIdx] ? [blocks[targetParaIdx]] : [];
+        }
         for (const blk of blocks) {
+          if (targetId && !(blk.ids || []).map(String).includes(targetId)) continue;
           let blkChanged = false;
           let blkCrossReflow = false;
           for (let li = 0; li < blk.lines.length; li++) {
@@ -8891,7 +9514,7 @@ ${pg.objects.join("\n")}
         }
         return out;
       };
-      const pageIndices = targetPageIdx != null ? [clamp2(targetPageIdx, 0, this.session.pages.length - 1)] : Array.from({ length: this.session.pages.length }, (_, i) => i);
+      const pageIndices = targetPageIdx != null ? [clamp3(targetPageIdx, 0, this.session.pages.length - 1)] : Array.from({ length: this.session.pages.length }, (_, i) => i);
       for (const pi of pageIndices) {
         const parsed = await this._ensurePageParsed(pi);
         if (!parsed) continue;
@@ -8944,7 +9567,7 @@ ${pg.objects.join("\n")}
   };
 
   // ofd-editor/ui/layout-ops.js
-  function clamp3(v, min, max) {
+  function clamp4(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
   var layoutMethods = {
@@ -8964,7 +9587,7 @@ ${pg.objects.join("\n")}
         return { ok: false, reason: "请至少填写抄送、印发机关或印发日期中的一项" };
       }
       const lastPi = Math.max(0, this.session.pages.length - 1);
-      let targetPi = opts.page != null && Number(opts.page) >= 1 ? clamp3(Number(opts.page) - 1, 0, lastPi) : lastPi;
+      let targetPi = opts.page != null && Number(opts.page) >= 1 ? clamp4(Number(opts.page) - 1, 0, lastPi) : lastPi;
       const slot = this.pageSlots[targetPi] || this.pageSlots[0];
       const pageW = slot && slot.box && slot.box.w || 210;
       const pageH = slot && slot.box && slot.box.h || 297;
@@ -9306,14 +9929,14 @@ ${pg.objects.join("\n")}
         if (patch.w != null) {
           const slot = this.pageSlots[pi];
           const maxPageW = slot && slot.box ? Math.max(40, slot.box.w - blk.box.x - 10) : 170;
-          blk.box = { ...blk.box, w: clamp3(patch.w, 20, maxPageW) };
+          blk.box = { ...blk.box, w: clamp4(patch.w, 20, maxPageW) };
         }
         const oldSz = blk.size || 4.2;
         const sz = patch.size || oldSz;
         if (patch.size) {
           blk.size = sz;
           if (!patch.lineHeight) {
-            const ratio = clamp3((blk.lineStep || oldSz * 1.5) / oldSz, 1.35, 1.85);
+            const ratio = clamp4((blk.lineStep || oldSz * 1.5) / oldSz, 1.35, 1.85);
             blk.lineStep = sz * ratio;
           }
         }
@@ -9648,7 +10271,11 @@ ${pg.objects.join("\n")}
       const allAnnots = this.session.getAnnotations ? this.session.getAnnotations() : [];
       const wmByPage = /* @__PURE__ */ new Map();
       const hfPages = [];
+      const hfAnnotTexts = [];
+      let hfWpsParams = null;
       const pnPages = [];
+      const pnAnnotTexts = [];
+      let pnWpsParams = null;
       const userAnnotsByPage = /* @__PURE__ */ new Map();
       const lastWm = this._lastWatermarkConfig || null;
       const lastHf = this._lastHeaderFooterConfig || null;
@@ -9657,7 +10284,7 @@ ${pg.objects.join("\n")}
         const pi = a.pageIndex || 0;
         if (a.category === "watermark") {
           if (!wmByPage.has(pi)) wmByPage.set(pi, []);
-          const text = (a.remark || lastWm && lastWm.text || "").trim() || "水印";
+          const text = (a.remark || a.text || lastWm && lastWm.text || "").trim() || "水印";
           const matchLast = lastWm && lastWm.text === text;
           wmByPage.get(pi).push({
             text,
@@ -9669,8 +10296,16 @@ ${pg.objects.join("\n")}
           });
         } else if (a.category === "header-footer") {
           if (!hfPages.includes(pi + 1)) hfPages.push(pi + 1);
+          if (a.text && !hfAnnotTexts.includes(a.text)) hfAnnotTexts.push(a.text);
+          if (!hfWpsParams && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k))) {
+            hfWpsParams = a.parameters;
+          }
         } else if (a.category === "page-number") {
           if (!pnPages.includes(pi + 1)) pnPages.push(pi + 1);
+          if (a.text && !pnAnnotTexts.includes(a.text)) pnAnnotTexts.push(a.text);
+          if (!pnWpsParams && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k))) {
+            pnWpsParams = a.parameters;
+          }
         } else {
           if (!userAnnotsByPage.has(pi)) userAnnotsByPage.set(pi, []);
           const b = a.boundary || a.box || null;
@@ -9711,28 +10346,58 @@ ${pg.objects.join("\n")}
           for (const pNum of tp.pages) if (!pnPages.includes(pNum)) pnPages.push(pNum);
         }
       }
+      const parseWpsTextParam = (v) => {
+        const s = String(v || "").trim();
+        const m = /^Text\|([\s\S]*?)~?$/i.exec(s);
+        return m ? m[1] : s.replace(/~$/, "");
+      };
       const headerFooter = [];
       if (hfPages.length) {
         hfPages.sort((a, b) => a - b);
-        const hfTexts = tplInfo.templatePages.filter((t) => t.role === "header-footer").flatMap((t) => t.texts);
-        headerFooter.push({
-          pages: hfPages,
-          ...lastHf ? {
+        const hfTexts = Array.from(/* @__PURE__ */ new Set([
+          ...tplInfo.templatePages.filter((t) => t.role === "header-footer").flatMap((t) => t.texts),
+          ...hfAnnotTexts
+        ]));
+        let hfExtra;
+        if (lastHf) {
+          hfExtra = {
             header: { left: lastHf.headerLeft || "", center: lastHf.headerCenter || "", right: lastHf.headerRight || "" },
             footer: { left: lastHf.footerLeft || "", center: lastHf.footerCenter || "", right: lastHf.footerRight || "" },
             fontName: lastHf.fontName || "SimSun",
             size: lastHf.size || 3.2,
             color: lastHf.color || "#475569"
-          } : { texts: hfTexts }
-        });
+          };
+        } else if (hfWpsParams) {
+          const pt = Number(hfWpsParams.FontSize);
+          hfExtra = {
+            header: {
+              left: parseWpsTextParam(hfWpsParams.headerleftstr),
+              center: parseWpsTextParam(hfWpsParams.headercenterstr),
+              right: parseWpsTextParam(hfWpsParams.headerrightstr)
+            },
+            footer: {
+              left: parseWpsTextParam(hfWpsParams.footerleftstr),
+              center: parseWpsTextParam(hfWpsParams.footercenterstr),
+              right: parseWpsTextParam(hfWpsParams.footerrightstr)
+            },
+            fontName: hfWpsParams.FontName || "宋体",
+            size: Number.isFinite(pt) && pt > 0 ? r2(pt / 72 * 25.4) : 3.2
+          };
+        } else {
+          hfExtra = { texts: hfTexts };
+        }
+        headerFooter.push({ pages: hfPages, ...hfExtra });
       }
       const pageNumbers = [];
       if (pnPages.length) {
         pnPages.sort((a, b) => a - b);
-        const pnTexts = tplInfo.templatePages.filter((t) => t.role === "page-number").flatMap((t) => t.texts).slice(0, 4);
-        pageNumbers.push({
-          pages: pnPages,
-          ...lastPn ? {
+        const pnTexts = Array.from(/* @__PURE__ */ new Set([
+          ...tplInfo.templatePages.filter((t) => t.role === "page-number").flatMap((t) => t.texts),
+          ...pnAnnotTexts
+        ])).slice(0, 4);
+        let pnExtra;
+        if (lastPn) {
+          pnExtra = {
             format: lastPn.format || "page-n-of-total",
             position: `${lastPn.vPos || "bottom"}-${lastPn.hAlign || "center"}`,
             startNumber: lastPn.startNumber || 1,
@@ -9740,8 +10405,28 @@ ${pg.objects.join("\n")}
             fontName: lastPn.fontName || "SimSun",
             size: lastPn.size || 3.2,
             color: lastPn.color || "#475569"
-          } : { samples: pnTexts }
-        });
+          };
+        } else if (pnWpsParams) {
+          let position = "bottom-center";
+          let startNumber = 1;
+          for (const [k, v] of Object.entries(pnWpsParams)) {
+            const m = /^(header|footer)(left|center|right)str$/i.exec(k);
+            if (m && /PageNumber\|/i.test(String(v))) {
+              position = `${m[1].toLowerCase() === "header" ? "top" : "bottom"}-${m[2].toLowerCase()}`;
+              const nm = /PageNumber\|\d+\|\d+\|(\d+)/i.exec(String(v));
+              if (nm) startNumber = Math.max(1, parseInt(nm[1], 10));
+            }
+          }
+          pnExtra = {
+            position,
+            startNumber,
+            fontName: pnWpsParams.FontName || "宋体",
+            samples: pnTexts
+          };
+        } else {
+          pnExtra = { samples: pnTexts };
+        }
+        pageNumbers.push({ pages: pnPages, ...pnExtra });
       }
       const rawPages = [];
       let totalParagraphsAll = 0;
@@ -10058,7 +10743,7 @@ ${pg.objects.join("\n")}
   };
 
   // ofd-editor/agent/action-executor.js
-  function clamp4(v, min, max) {
+  function clamp5(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
   var ZH_FONT_SIZE_MM = {
@@ -10089,8 +10774,8 @@ ${pg.objects.join("\n")}
     if (raw == null || raw === "") return void 0;
     if (typeof raw === "number") {
       if (!Number.isFinite(raw) || raw <= 0) return void 0;
-      if (!isWatermark && raw > 15) return Number(clamp4(raw * 0.3528, 1.8, 22).toFixed(2));
-      return Number(clamp4(raw, 1.8, isWatermark ? 48 : 22).toFixed(2));
+      if (!isWatermark && raw > 15) return Number(clamp5(raw * 0.3528, 1.8, 22).toFixed(2));
+      return Number(clamp5(raw, 1.8, isWatermark ? 48 : 22).toFixed(2));
     }
     const s = String(raw).trim();
     if (!s) return void 0;
@@ -10098,15 +10783,15 @@ ${pg.objects.join("\n")}
       if (s === k || s.startsWith(k)) return v;
     }
     const mMm = s.match(/^(\d+(?:\.\d+)?)\s*mm$/i);
-    if (mMm) return Number(clamp4(parseFloat(mMm[1]), 1.8, isWatermark ? 48 : 22).toFixed(2));
+    if (mMm) return Number(clamp5(parseFloat(mMm[1]), 1.8, isWatermark ? 48 : 22).toFixed(2));
     const mPt = s.match(/^(\d+(?:\.\d+)?)\s*(?:pt|磅|号)$/i);
-    if (mPt) return Number(clamp4(parseFloat(mPt[1]) * 0.3528, 1.8, isWatermark ? 48 : 22).toFixed(2));
+    if (mPt) return Number(clamp5(parseFloat(mPt[1]) * 0.3528, 1.8, isWatermark ? 48 : 22).toFixed(2));
     const mPx = s.match(/^(\d+(?:\.\d+)?)\s*px$/i);
-    if (mPx) return Number(clamp4(parseFloat(mPx[1]) * 0.2646, 1.8, isWatermark ? 48 : 22).toFixed(2));
+    if (mPx) return Number(clamp5(parseFloat(mPx[1]) * 0.2646, 1.8, isWatermark ? 48 : 22).toFixed(2));
     const num = parseFloat(s);
     if (Number.isFinite(num) && num > 0) {
-      if (!isWatermark && num > 15) return Number(clamp4(num * 0.3528, 1.8, 22).toFixed(2));
-      return Number(clamp4(num, 1.8, isWatermark ? 48 : 22).toFixed(2));
+      if (!isWatermark && num > 15) return Number(clamp5(num * 0.3528, 1.8, 22).toFixed(2));
+      return Number(clamp5(num, 1.8, isWatermark ? 48 : 22).toFixed(2));
     }
     return void 0;
   }
@@ -10175,6 +10860,7 @@ ${pg.objects.join("\n")}
       let executed = 0;
       let failed = 0;
       let lastFocus = null;
+      const preHistCursor = this.history && Array.isArray(this.history.stack) && list.length > 1 ? this.history.cursor : -1;
       const setFocus = (pageIndex, box = null) => {
         if (pageIndex == null || !Number.isFinite(Number(pageIndex))) return;
         lastFocus = { pageIndex: Number(pageIndex), box: box && typeof box === "object" ? { ...box } : box };
@@ -10182,7 +10868,7 @@ ${pg.objects.join("\n")}
       const firstPageIdxFromScope = (scope, pagesStr) => {
         if (scope === "custom" && pagesStr) {
           const m = String(pagesStr).match(/\d+/);
-          if (m) return clamp4(Number(m[0]) - 1, 0, Math.max(0, (this.session?.pages?.length || 1) - 1));
+          if (m) return clamp5(Number(m[0]) - 1, 0, Math.max(0, (this.session?.pages?.length || 1) - 1));
         }
         return this.pageIndex || 0;
       };
@@ -10252,19 +10938,20 @@ ${pg.objects.join("\n")}
           await this.setMode("edit");
         }
         if (type === "replace_text") {
-          const findStr = act.find || act.oldText || act.from || act.target || "";
+          const findStr = act.find || act.oldText || act.from || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "");
           const repStr = act.replace != null ? act.replace : act.newText != null ? act.newText : act.to != null ? act.to : "";
           if (!findStr) {
             recordFail(type, "replace_text 缺少 find 参数，跳过");
             continue;
           }
-          const res = await this.replaceAllMatches(String(findStr), String(repStr), { fuzzySpace: true });
+          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+          const res = await this.replaceAllMatches(String(findStr), String(repStr), { fuzzySpace: true, ...scope });
           recordIdMap(res.idMap);
           if (res.replaced > 0) {
             if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
             recordOk(type, repStr === "" ? `已删除「${findStr}」（共 ${res.replaced} 处）` : `替换「${findStr}」→「${repStr}」（共 ${res.replaced} 处）`);
           } else {
-            recordFail(type, `未在页面找到「${findStr}」（未修改）`);
+            recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${findStr}」（未修改）`);
           }
         } else if (type === "style_text") {
           const findStr = String(act.find || act.text || act.target || "").trim();
@@ -10279,9 +10966,8 @@ ${pg.objects.join("\n")}
           if (act.fontName || act.font) patch.fontName = String(act.fontName || act.font);
           const parsedSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
           if (parsedSz != null) patch.size = parsedSz;
-          const pageIdx = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : null;
-          const targetId = act.targetId || act.id ? resolveTargetId(act.targetId || act.id) : "";
-          const res = await this.styleTextMatches(findStr, patch, { pageIndex: pageIdx, targetId });
+          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+          const res = await this.styleTextMatches(findStr, patch, { pageIndex: scope.pageIndex, targetId: scope.targetId });
           recordIdMap(res.idMap);
           if (res.styled > 0) {
             if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
@@ -10299,7 +10985,7 @@ ${pg.objects.join("\n")}
           const idClean = targetText.replace(/^#/, "");
           let deletedById = false;
           if (act.paraIndex != null && Number(act.paraIndex) >= 1) {
-            const pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+            const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
             const parsed = await this._ensurePageParsed(pi);
             if (parsed) {
               const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds()).slice().sort((a, b) => Math.abs((a.box?.y || 0) - (b.box?.y || 0)) > 2 ? (a.box?.y || 0) - (b.box?.y || 0) : (a.box?.x || 0) - (b.box?.x || 0));
@@ -10479,7 +11165,7 @@ ${pg.objects.join("\n")}
           executed++;
         } else if (type === "format_paragraph") {
           const parsedSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
-          const fmtPageIdx = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : void 0;
+          const fmtPageIdx = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : void 0;
           const resolvedTarget = resolveTargetId(act.target || act.find || act.text || "");
           const rawIndent = act.firstLineIndentChars != null ? act.firstLineIndentChars : act.firstLineIndent != null ? act.firstLineIndent : act.indent;
           const res = await this.formatParagraphs({
@@ -10661,7 +11347,7 @@ ${pg.objects.join("\n")}
             continue;
           }
           const defaultPi = Math.max(0, this.session.pages.length - 1);
-          const curPi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, defaultPi) : defaultPi;
+          const curPi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, defaultPi) : defaultPi;
           let targetPi = curPi;
           const parsed = await this._ensurePageParsed(curPi);
           const slot = this.pageSlots[curPi] || this.pageSlots[0];
@@ -10753,7 +11439,7 @@ ${pg.objects.join("\n")}
             logs.push(`已将全部 ${total} 页旋转 ${deg}°`);
           } else {
             if (act.page != null && Number(act.page) >= 1) {
-              const pi = clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1);
+              const pi = clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1);
               this.pageIndex = pi;
             }
             await this.rotateCurrentPage(deg);
@@ -10771,7 +11457,7 @@ ${pg.objects.join("\n")}
             logs.push("文档仅剩 1 页，无法删除");
           } else {
             if (act.page != null && Number(act.page) >= 1) {
-              this.pageIndex = clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1);
+              this.pageIndex = clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1);
             }
             const delNo = this.pageIndex + 1;
             await this.deleteCurrentPage();
@@ -10781,8 +11467,8 @@ ${pg.objects.join("\n")}
         } else if (type === "move_page") {
           const total = this.session.pages.length;
           if (act.from != null && act.to != null) {
-            const fromIdx = clamp4(Number(act.from) - 1, 0, total - 1);
-            const toIdx = clamp4(Number(act.to) - 1, 0, total - 1);
+            const fromIdx = clamp5(Number(act.from) - 1, 0, total - 1);
+            const toIdx = clamp5(Number(act.to) - 1, 0, total - 1);
             if (fromIdx !== toIdx) {
               this.pageIndex = fromIdx;
               const step = toIdx > fromIdx ? 1 : -1;
@@ -10799,12 +11485,12 @@ ${pg.objects.join("\n")}
             executed++;
           }
         } else if (type === "go_to_page") {
-          const p = clamp4((Number(act.page) || 1) - 1, 0, Math.max(0, this.session.pages.length - 1));
+          const p = clamp5((Number(act.page) || 1) - 1, 0, Math.max(0, this.session.pages.length - 1));
           await this.goToPage(p);
           logs.push(`已跳转至第 ${p + 1} 页`);
           executed++;
         } else if (type === "annotate_text") {
-          const q = String(act.find || act.text || act.target || "").trim();
+          const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "")).trim();
           const kind = ["highlight", "underline", "strikeout"].includes(act.kind) ? act.kind : "highlight";
           const defaultColors = { highlight: "#ffdd00", underline: "#16a34a", strikeout: "#dc2626" };
           const color = act.color || defaultColors[kind];
@@ -10812,11 +11498,13 @@ ${pg.objects.join("\n")}
             recordFail(type, "annotate_text 缺少 text/find 参数，跳过");
             continue;
           }
+          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
           await this.findText(q);
-          const hits = (this._findMatches || []).slice();
+          const rawHits = (this._findMatches || []).slice();
           this.clearFindHighlights();
+          const hits = filterFindHitsByScope(rawHits, scope);
           if (!hits.length) {
-            recordFail(type, `未在页面找到「${q}」（未添加批注）`);
+            recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${q}」（未添加批注）`);
           } else {
             const touched = /* @__PURE__ */ new Set();
             for (const m of hits) {
@@ -10843,7 +11531,7 @@ ${pg.objects.join("\n")}
             recordFail(type, "add_note 缺少 text 参数，跳过");
             continue;
           }
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
           const slot = this.pageSlots[pi] || this.pageSlots[0];
           const pb = slot && slot.box || { w: 210, h: 297 };
           const box = {
@@ -10888,7 +11576,7 @@ ${pg.objects.join("\n")}
             executed++;
           }
         } else if (type === "add_red_header") {
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : 0;
+          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : 0;
           const issuerStr = String(act.issuer || act.title || act.text || act.org || "某某单位文件").trim();
           const docNumStr = String(act.docNumber || act.docNo || "").trim();
           const signerStr = String(act.signer || "").trim();
@@ -11033,7 +11721,7 @@ ${pg.objects.join("\n")}
             recordFail(type, res && res.reason || "add_footer_record 缺少抄送/印发机关/印发日期内容");
           }
         } else if (type === "insert_line") {
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
           const parsed = await this._ensurePageParsed(pi);
           const slot = this.pageSlots[pi] || this.pageSlots[0];
           const bw = slot ? slot.box.w : 210;
@@ -11069,7 +11757,7 @@ ${pg.objects.join("\n")}
           }
           const colCount = Math.max(1, ...rows.map((r) => Array.isArray(r) ? r.length : 1));
           const lastPi = Math.max(0, this.session.pages.length - 1);
-          const curPi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, lastPi) : lastPi;
+          const curPi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, lastPi) : lastPi;
           let targetPi = curPi;
           const parsed = await this._ensurePageParsed(curPi);
           const slot = this.pageSlots[curPi] || this.pageSlots[0];
@@ -11161,7 +11849,7 @@ ${pg.objects.join("\n")}
           } else {
             let num = Number(v) || 1;
             if (num > 5) num = num / 100;
-            await this.setZoom(clamp4(num, 0.3, 3));
+            await this.setZoom(clamp5(num, 0.3, 3));
             logs.push(`已设置缩放 ${Math.round(this.zoom * 100)}%`);
           }
           executed++;
@@ -11185,16 +11873,18 @@ ${pg.objects.join("\n")}
             logs.push(`宿主未配置导出回调（${fmtType}）`);
           }
         } else if (type === "redact_text") {
-          const q = String(act.find || act.text || act.target || "").trim();
+          const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : "")).trim();
           if (!q) {
             recordFail(type, "redact_text 缺少 find/text 参数，跳过");
             continue;
           }
+          const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
           await this.findText(q);
-          const hits = (this._findMatches || []).slice();
+          const rawHits = (this._findMatches || []).slice();
           this.clearFindHighlights();
+          const hits = filterFindHitsByScope(rawHits, scope);
           if (!hits.length) {
-            recordFail(type, `未在页面找到「${q}」（未涂黑）`);
+            recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : "页面"}找到「${q}」（未涂黑）`);
           } else {
             const fillColor = act.color || "#000000";
             const touched = /* @__PURE__ */ new Set();
@@ -11224,7 +11914,7 @@ ${pg.objects.join("\n")}
           }
         } else if (type === "insert_rect") {
           const preset = ["rect", "highlight", "redact"].includes(act.preset) ? act.preset : "rect";
-          const pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+          const pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
           const slot = this.pageSlots[pi] || this.pageSlots[0];
           const pb = slot && slot.box || { w: 210, h: 297 };
           const bArr = Array.isArray(act.boundary) && act.boundary.length >= 4 ? act.boundary : null;
@@ -11267,7 +11957,7 @@ ${pg.objects.join("\n")}
           executed++;
         } else if (type === "delete_object") {
           const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
-          let pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+          let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
           if (!objId) {
             recordFail(type, "delete_object 缺少 objId 参数，跳过");
             continue;
@@ -11287,7 +11977,7 @@ ${pg.objects.join("\n")}
           else recordFail(type, `未找到对象 #${objId}`);
         } else if (type === "update_object_geometry") {
           const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
-          let pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+          let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
           if (!objId) {
             recordFail(type, "update_object_geometry 缺少 objId 参数，跳过");
             continue;
@@ -11322,7 +12012,7 @@ ${pg.objects.join("\n")}
           }
         } else if (type === "reorder_object") {
           const objId = resolveTargetId(act.objId || act.id || "").replace(/^#/, "").trim();
-          let pi = act.page != null && Number(act.page) >= 1 ? clamp4(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
+          let pi = act.page != null && Number(act.page) >= 1 ? clamp5(Number(act.page) - 1, 0, this.session.pages.length - 1) : this.pageIndex || 0;
           const order = ["front", "back", "forward", "backward"].includes(act.order) ? act.order : "back";
           if (!objId) {
             recordFail(type, "reorder_object 缺少 objId 参数，跳过");
@@ -11411,6 +12101,12 @@ ${pg.objects.join("\n")}
           recordFail(type, `不支持的指令：${type}`);
         }
       }
+      if (executed > 0 && preHistCursor >= 0 && this.history && Array.isArray(this.history.stack) && this.history.cursor > preHistCursor + 1) {
+        const removeCount = this.history.cursor - preHistCursor - 1;
+        this.history.stack.splice(preHistCursor + 1, removeCount);
+        this.history.cursor = this.history.stack.length - 1;
+        this._emitState();
+      }
       if (lastFocus) {
         this.scrollToPagePosition(lastFocus.pageIndex, lastFocus.box, {
           smooth: true,
@@ -11426,7 +12122,7 @@ ${pg.objects.join("\n")}
   };
 
   // ofd-editor/ui/editor.js
-  function clamp5(v, min, max) {
+  function clamp6(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
   var OfdEditor = class {
@@ -11777,7 +12473,7 @@ ${pg.objects.join("\n")}
     // 获取指定页（或当前页）的所有文档图元对象：
     // 文字按逻辑段落聚合（与画布虚线框一致，不再拆出孤立标点碎片），图片与图形逐个列出
     async getPageObjects(pageIndex = this.pageIndex) {
-      const idx = clamp5(pageIndex, 0, Math.max(0, this.pageSlots.length - 1));
+      const idx = clamp6(pageIndex, 0, Math.max(0, this.pageSlots.length - 1));
       const slot = this.pageSlots[idx];
       const items = [];
       const parsed = await this._ensurePageParsed(idx);
@@ -12192,7 +12888,7 @@ ${pg.objects.join("\n")}
     }
     async setZoom(zoom) {
       await this.commitTextEdit();
-      this.zoom = clamp5(Number(zoom) || 1, 0.5, 2.2);
+      this.zoom = clamp6(Number(zoom) || 1, 0.5, 2.2);
       const keepPage = this.pageIndex;
       await this._rebuildAllPageSlots();
       this.scrollToPage(keepPage, false);
@@ -12200,7 +12896,7 @@ ${pg.objects.join("\n")}
     }
     scrollToPage(index, smooth = true) {
       if (!this.pageSlots.length) return;
-      const idx = clamp5(index, 0, this.pageSlots.length - 1);
+      const idx = clamp6(index, 0, this.pageSlots.length - 1);
       this.pageIndex = idx;
       this._scrollLockUntil = Date.now() + (smooth ? 750 : 150);
       const slot = this.pageSlots[idx];
@@ -12214,7 +12910,7 @@ ${pg.objects.join("\n")}
      */
     scrollToPagePosition(index, boxOrY = null, opts = {}) {
       if (!this.pageSlots.length) return;
-      const idx = clamp5(index, 0, this.pageSlots.length - 1);
+      const idx = clamp6(index, 0, this.pageSlots.length - 1);
       const smooth = opts.smooth !== false;
       this.pageIndex = idx;
       this._scrollLockUntil = Date.now() + (smooth ? 850 : 200);
@@ -12251,7 +12947,7 @@ ${pg.objects.join("\n")}
           desiredTop = stageTopInScroll - 16;
         }
         const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        scroller.scrollTo({ top: clamp5(desiredTop, 0, maxTop), behavior: smooth ? "smooth" : "auto" });
+        scroller.scrollTo({ top: clamp6(desiredTop, 0, maxTop), behavior: smooth ? "smooth" : "auto" });
       } else {
         slot.stageEl.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: targetY != null ? "center" : "start" });
       }
@@ -12567,8 +13263,8 @@ ${pg.objects.join("\n")}
         const scale = this._pxPerMm(pageIdx);
         const rect = slot.stageEl.getBoundingClientRect();
         const sz = Number(opts.size) > 0 ? Number(opts.size) : 4.2;
-        const mmX = clamp5((clickPt.clientX - rect.left) / scale, 2, Math.max(2, slot.box.w - 20));
-        const mmY = clamp5((clickPt.clientY - rect.top) / scale - sz * 0.5, 2, Math.max(2, slot.box.h - sz * 1.4));
+        const mmX = clamp6((clickPt.clientX - rect.left) / scale, 2, Math.max(2, slot.box.w - 20));
+        const mmY = clamp6((clickPt.clientY - rect.top) / scale - sz * 0.5, 2, Math.max(2, slot.box.h - sz * 1.4));
         this.pageIndex = pageIdx;
         await this.insertText({
           ...opts,
@@ -12673,7 +13369,7 @@ ${pg.objects.join("\n")}
       const b = this.selected.box;
       const stageW = slot.stageEl.clientWidth || 794;
       const tbW = this._selToolbarEl.offsetWidth || 320;
-      const left = clamp5(b.x * scale, 6, Math.max(6, stageW - tbW - 6));
+      const left = clamp6(b.x * scale, 6, Math.max(6, stageW - tbW - 6));
       const topPx = b.y * scale - 42;
       const top = topPx >= 4 ? topPx : (b.y + b.h) * scale + 10;
       this._selToolbarEl.style.left = `${left}px`;
@@ -12881,8 +13577,8 @@ ${pg.objects.join("\n")}
     _startAnnotDraw(pageIdx, slot, e) {
       const rect = slot.stageEl.getBoundingClientRect();
       const scale = this._pxPerMm(pageIdx);
-      const xMm = clamp5((e.clientX - rect.left) / scale, 0, slot.box.w);
-      const yMm = clamp5((e.clientY - rect.top) / scale, 0, slot.box.h);
+      const xMm = clamp6((e.clientX - rect.left) / scale, 0, slot.box.w);
+      const yMm = clamp6((e.clientY - rect.top) / scale, 0, slot.box.h);
       if (this.activeTool === "note") {
         this._promptInput({
           title: "添加便签批注",
@@ -12948,8 +13644,8 @@ ${pg.objects.join("\n")}
       if (this._drawState) {
         const ds = this._drawState;
         const slot2 = this.pageSlots[ds.pageIndex];
-        const xMm = clamp5((e.clientX - ds.rect.left) / ds.scale, 0, slot2.box.w);
-        const yMm = clamp5((e.clientY - ds.rect.top) / ds.scale, 0, slot2.box.h);
+        const xMm = clamp6((e.clientX - ds.rect.left) / ds.scale, 0, slot2.box.w);
+        const yMm = clamp6((e.clientY - ds.rect.top) / ds.scale, 0, slot2.box.h);
         if (ds.tool === "pen") {
           const last = ds.points[ds.points.length - 1];
           if (Math.hypot(xMm - last.x, yMm - last.y) >= 0.35) {
@@ -12984,15 +13680,15 @@ ${pg.objects.join("\n")}
       const o = this._dragState.origBox;
       if (this._dragState.mode === "move") {
         const rawBox = {
-          x: clamp5(o.x + dxMm, 0, Math.max(0, slot.box.w - Math.min(o.w, 6))),
-          y: clamp5(o.y + dyMm, 0, Math.max(0, slot.box.h - Math.min(o.h, 6))),
+          x: clamp6(o.x + dxMm, 0, Math.max(0, slot.box.w - Math.min(o.w, 6))),
+          y: clamp6(o.y + dyMm, 0, Math.max(0, slot.box.h - Math.min(o.h, 6))),
           w: o.w,
           h: o.h
         };
         const snap = computeSnapForMove(rawBox, this._dragState.snapTargets || [], 1.6, !e.altKey);
         this.selected.box = {
-          x: clamp5(snap.x, 0, Math.max(0, slot.box.w - Math.min(o.w, 6))),
-          y: clamp5(snap.y, 0, Math.max(0, slot.box.h - Math.min(o.h, 6))),
+          x: clamp6(snap.x, 0, Math.max(0, slot.box.w - Math.min(o.w, 6))),
+          y: clamp6(snap.y, 0, Math.max(0, slot.box.h - Math.min(o.h, 6))),
           w: o.w,
           h: o.h
         };
@@ -13009,20 +13705,20 @@ ${pg.objects.join("\n")}
         const keepRatio = isCorner && !e.shiftKey && o.w > 0 && o.h > 0;
         const ratio = o.w / Math.max(0.1, o.h);
         if (dir.includes("e")) {
-          w = clamp5(o.w + dxMm, minW, Math.max(minW, slot.box.w - o.x));
+          w = clamp6(o.w + dxMm, minW, Math.max(minW, slot.box.w - o.x));
         }
         if (dir.includes("w")) {
           const right = o.x + o.w;
-          const nx = clamp5(o.x + dxMm, 0, right - minW);
+          const nx = clamp6(o.x + dxMm, 0, right - minW);
           w = right - nx;
           x = nx;
         }
         if (dir.includes("s")) {
-          h = clamp5(o.h + dyMm, minH, Math.max(minH, slot.box.h - o.y));
+          h = clamp6(o.h + dyMm, minH, Math.max(minH, slot.box.h - o.y));
         }
         if (dir.includes("n")) {
           const bottom = o.y + o.h;
-          const ny = clamp5(o.y + dyMm, 0, bottom - minH);
+          const ny = clamp6(o.y + dyMm, 0, bottom - minH);
           h = bottom - ny;
           y = ny;
         }
@@ -13037,8 +13733,8 @@ ${pg.objects.join("\n")}
             w = Math.max(minW, h * ratio);
             if (dir.includes("w")) x = o.x + o.w - w;
           }
-          x = clamp5(x, 0, Math.max(0, slot.box.w - minW));
-          y = clamp5(y, 0, Math.max(0, slot.box.h - minH));
+          x = clamp6(x, 0, Math.max(0, slot.box.w - minW));
+          y = clamp6(y, 0, Math.max(0, slot.box.h - minH));
           w = Math.min(w, slot.box.w - x);
           h = Math.min(h, slot.box.h - y);
         }
@@ -13167,8 +13863,8 @@ ${pg.objects.join("\n")}
       const scaleY = stageRect.height > 0 && slot.box.h > 0 ? stageRect.height / slot.box.h : this._pxPerMm(pageIdx);
       const maxSingleLinePx = Math.max(40, stageRect.height * 0.22);
       const rawRects = Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 1 && r.height < maxSingleLinePx).map((r) => ({
-        x: clamp5((r.left - stageRect.left) / scaleX, 0, slot.box.w),
-        y: clamp5((r.top - stageRect.top) / scaleY, 0, slot.box.h),
+        x: clamp6((r.left - stageRect.left) / scaleX, 0, slot.box.w),
+        y: clamp6((r.top - stageRect.top) / scaleY, 0, slot.box.h),
         w: Math.max(1, r.width / scaleX),
         h: Math.max(2, r.height / scaleY)
       })).sort((a, b) => Math.abs(a.y - b.y) > Math.min(a.h, b.h) * 0.5 ? a.y - b.y : a.x - b.x);
@@ -14255,7 +14951,7 @@ ${pg.objects.join("\n")}
   );
 
   // ofd-editor/ui/textbox.js
-  function clamp6(v, min, max) {
+  function clamp7(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
   var TextBoxEditor = class {
@@ -14607,18 +15303,18 @@ ${pg.objects.join("\n")}
         const dy = ev.clientY - startY;
         let nl = origLeft, nt = origTop, nw = origW, nh = origH;
         if (dir === "move") {
-          nl = clamp6(origLeft + dx, 0, Math.max(0, maxW - origW));
-          nt = clamp6(origTop + dy, 0, Math.max(0, maxH - origH));
+          nl = clamp7(origLeft + dx, 0, Math.max(0, maxW - origW));
+          nt = clamp7(origTop + dy, 0, Math.max(0, maxH - origH));
         } else {
-          if (dir.includes("e")) nw = clamp6(origW + dx, 36, maxW - origLeft);
-          if (dir.includes("s")) nh = clamp6(origH + dy, 18, maxH - origTop);
+          if (dir.includes("e")) nw = clamp7(origW + dx, 36, maxW - origLeft);
+          if (dir.includes("s")) nh = clamp7(origH + dy, 18, maxH - origTop);
           if (dir.includes("w")) {
-            const shift = clamp6(dx, -origLeft, origW - 36);
+            const shift = clamp7(dx, -origLeft, origW - 36);
             nl = origLeft + shift;
             nw = origW - shift;
           }
           if (dir.includes("n")) {
-            const shift = clamp6(dy, -origTop, origH - 18);
+            const shift = clamp7(dy, -origTop, origH - 18);
             nt = origTop + shift;
             nh = origH - shift;
           }
@@ -14868,6 +15564,10 @@ ${pg.objects.join("\n")}
     parseDeterministicCommand,
     sanitizeAgentActions,
     sanitizeGenerateSchema,
+    resolveActionScope,
+    filterFindHitsByScope,
+    AGENT_TOOLS_SCHEMA,
+    expandToolCallsToActions,
     OfdEditor,
     SvgTextEditor,
     TextBoxEditor,

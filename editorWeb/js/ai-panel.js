@@ -238,7 +238,7 @@ export function initAiPanel(ctx) {
       '{"mode":"generate","reply":"简短说明","schema":{"docType":"notice|request|report|minutes|official","redHeader":false,"issuer":"","docNumber":"","signer":"","title":"标题","recipient":"主送","body":[{"type":"paragraph|heading1|heading2|heading3|table","text":"...","rows":[["..."]]}],"attachments":[],"signature":{"org":"机关","date":"YYYY年M月D日"},"footerRecord":{"cc":"","printOrg":"","printDate":""}}}\n' +
       '【模式2 修改当前文档】返回 {"mode":"actions","reply":"简短说明","actions":[...]}，仅传需改字段：\n' +
       '1) 文本与段落（target 优先段落 id 如 "59"，也支持 page+paraIndex 如 page:2,paraIndex:3 或 "first"|"last"|"all"|精确原文）：\n' +
-      '  - 改可见文字/段内续写：{"action":"replace_text","find":"段落text中精确子串","replace":"新文字"}\n' +
+      '  - 改可见文字/段内续写（指定某段时务必传 target 段落 id 限定替换范围，避免误改其它段）：{"action":"replace_text","target":"可选段落id","find":"段落text中精确子串","replace":"新文字"}\n' +
       '  - 局部文字样式（仅改某几个字的颜色/加粗/斜体/字体/字号，不动整段；注意：下划线/删除线/高亮必须用 annotate_text，严禁用 style_text）：{"action":"style_text","find":"精确子串","bold":true,"color":"#dc2626","italic":false,"size":5.0,"fontName":""}\n' +
       '  - 删除段落：{"action":"delete_paragraph","target":"59","page":2,"paraIndex":3}\n' +
       '  - 追加/插段（二选一，严禁对同段文字同时输出两个动作；默认最大版心占满左对齐，仅继承前后字体字号）：{"action":"append_paragraph","text":"..."} | {"action":"insert_text_after","target":"59","text":"..."}\n' +
@@ -284,22 +284,42 @@ export function initAiPanel(ctx) {
           : m.text,
       }));
 
+    const toolsSchema = Array.isArray(OFDEditor.AGENT_TOOLS_SCHEMA) && OFDEditor.AGENT_TOOLS_SCHEMA.length
+      ? OFDEditor.AGENT_TOOLS_SCHEMA
+      : null;
+
+    // 精简版 Function Calling 系统提示词：动作枚举与参数类型由 8 大强类型工具 Schema 强制约束，减少 Token 消耗与模型混淆
+    const toolSysPrompt =
+      '你是 GB/T 33190-2016 OFD 专业编辑与党政机关公文助手。修改文档请直接调用对应工具（可一次并发调用多个工具）；纯问答/总结直接用简洁中文回复（不调工具）。\n' +
+      '【核心铁律】\n' +
+      '1. 精准作用域：指定某段/某页修改或标注时，务必传入 target（段落 id，取自下方 JSON 的 paragraphs[j].id）或 page，避免误改其它段。\n' +
+      '2. 区分样式与批注：下划线、删除线、高亮、涂黑脱敏必须调用 annotate_text，严禁调用 edit_text(op:"style") 或 format_paragraph！\n' +
+      '3. 严禁格式漂移：format_paragraph / edit_text(op:"style") 只传用户明确要求的字段，切勿擅改未提及的字体/字号/颜色/缩进/宽度；严禁用空格模拟首行缩进。\n' +
+      '4. 默认非红头：生成公文时 redHeader 必须为 false 且 issuer/docNumber 留空，仅在用户明确要求“红头”时开启。\n' +
+      '5. 增量继承：修改水印/页眉页脚/页码时参考 commonData 仅覆盖变更项；水印透明 60% 对应 opacity:0.4。\n' +
+      (docSummary ? `\n【OFD标准结构化上下文 GB/T 33190-2016 JSON v3.0】\n${docSummary}` : '\n（当前未加载文档）');
+
     const activeProf = getActiveAiProfile();
     if (!activeProf || !activeProf.apiKey) throw new Error('未选择有效的大模型配置');
     const endpoint = String(activeProf.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '') + '/chat/completions';
-    const reqMessages = [
-      { role: 'system', content: sysPrompt },
-      ...historyMsgs,
-      { role: 'user', content: userPrompt },
-    ];
 
-    const doFetch = async (useJsonFormat) => {
+    const doFetch = async (mode) => {
+      const useTools = mode === 'tools' && toolsSchema;
       const payload = {
         model: activeProf.model || 'gpt-4o-mini',
         temperature: 0.15,
-        messages: reqMessages,
+        messages: [
+          { role: 'system', content: useTools ? toolSysPrompt : sysPrompt },
+          ...historyMsgs,
+          { role: 'user', content: userPrompt },
+        ],
       };
-      if (useJsonFormat) payload.response_format = { type: 'json_object' };
+      if (useTools) {
+        payload.tools = toolsSchema;
+        payload.tool_choice = 'auto';
+      } else if (mode === 'json') {
+        payload.response_format = { type: 'json_object' };
+      }
       if (debugEntry) {
         debugEntry.endpoint = endpoint;
         debugEntry.requestPayload = payload;
@@ -316,10 +336,17 @@ export function initAiPanel(ctx) {
       });
     };
 
-    let resp = await doFetch(true);
-    if (resp.status === 400) {
+    let usedMode = toolsSchema ? 'tools' : 'json';
+    let resp = await doFetch(usedMode);
+    if (usedMode === 'tools' && (resp.status === 400 || resp.status === 422)) {
+      // 兼容不支持原生 Function Calling tools 的端点，自动降级为 JSON 模式
+      usedMode = 'json';
+      resp = await doFetch('json');
+    }
+    if (usedMode === 'json' && resp.status === 400) {
       // 兼容不支持 response_format: json_object 的 OpenAI 兼容端点
-      resp = await doFetch(false);
+      usedMode = 'plain';
+      resp = await doFetch('plain');
     }
     if (!resp.ok) {
       const errTxt = await resp.text().catch(() => '');
@@ -330,12 +357,27 @@ export function initAiPanel(ctx) {
       throw new Error(`模型接口返回 ${resp.status}${errTxt ? '：' + errTxt.slice(0, 120) : ''}`);
     }
     const data = await resp.json();
-    const content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    const msg = data && data.choices && data.choices[0] && data.choices[0].message;
+    const toolCalls = msg && Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+    const content = msg && typeof msg.content === 'string' ? msg.content : '';
     if (debugEntry) {
-      debugEntry.rawResponse = content || JSON.stringify(data, null, 2);
+      debugEntry.rawResponse = toolCalls.length
+        ? JSON.stringify({ tool_calls: toolCalls, content }, null, 2)
+        : (content || JSON.stringify(data, null, 2));
       renderAiDebugPanel();
     }
+    if (toolCalls.length && OFDEditor.expandToolCallsToActions) {
+      return OFDEditor.expandToolCallsToActions(toolCalls, content);
+    }
     if (!content) throw new Error('模型未返回有效内容');
+    // Function Calling 模式下若模型未调工具直接回复纯中文（文档问答/总结），直接作为 chat 返回
+    if (usedMode === 'tools') {
+      const trimmed = content.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('```')) {
+        try { return extractJsonObject(trimmed); } catch (_) {}
+      }
+      return { mode: 'chat', reply: trimmed };
+    }
     return extractJsonObject(content);
   }
 

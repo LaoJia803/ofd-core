@@ -72,7 +72,11 @@ export const contextMethods = {
     const allAnnots = this.session.getAnnotations ? this.session.getAnnotations() : [];
     const wmByPage = new Map();
     const hfPages = [];
+    const hfAnnotTexts = [];
+    let hfWpsParams = null;
     const pnPages = [];
+    const pnAnnotTexts = [];
+    let pnWpsParams = null;
     const userAnnotsByPage = new Map();
     const lastWm = this._lastWatermarkConfig || null;
     const lastHf = this._lastHeaderFooterConfig || null;
@@ -82,7 +86,7 @@ export const contextMethods = {
       const pi = a.pageIndex || 0;
       if (a.category === 'watermark') {
         if (!wmByPage.has(pi)) wmByPage.set(pi, []);
-        const text = (a.remark || (lastWm && lastWm.text) || '').trim() || '水印';
+        const text = (a.remark || a.text || (lastWm && lastWm.text) || '').trim() || '水印';
         const matchLast = lastWm && lastWm.text === text;
         wmByPage.get(pi).push({
           text,
@@ -94,8 +98,16 @@ export const contextMethods = {
         });
       } else if (a.category === 'header-footer') {
         if (!hfPages.includes(pi + 1)) hfPages.push(pi + 1);
+        if (a.text && !hfAnnotTexts.includes(a.text)) hfAnnotTexts.push(a.text);
+        if (!hfWpsParams && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k))) {
+          hfWpsParams = a.parameters;
+        }
       } else if (a.category === 'page-number') {
         if (!pnPages.includes(pi + 1)) pnPages.push(pi + 1);
+        if (a.text && !pnAnnotTexts.includes(a.text)) pnAnnotTexts.push(a.text);
+        if (!pnWpsParams && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k))) {
+          pnWpsParams = a.parameters;
+        }
       } else {
         if (!userAnnotsByPage.has(pi)) userAnnotsByPage.set(pi, []);
         const b = a.boundary || a.box || null;
@@ -141,42 +153,89 @@ export const contextMethods = {
       }
     }
 
+    const parseWpsTextParam = (v) => {
+      const s = String(v || '').trim();
+      const m = /^Text\|([\s\S]*?)~?$/i.exec(s);
+      return m ? m[1] : s.replace(/~$/, '');
+    };
+
     const headerFooter = [];
     if (hfPages.length) {
       hfPages.sort((a, b) => a - b);
-      const hfTexts = tplInfo.templatePages.filter((t) => t.role === 'header-footer').flatMap((t) => t.texts);
-      headerFooter.push({
-        pages: hfPages,
-        ...(lastHf
-          ? {
-              header: { left: lastHf.headerLeft || '', center: lastHf.headerCenter || '', right: lastHf.headerRight || '' },
-              footer: { left: lastHf.footerLeft || '', center: lastHf.footerCenter || '', right: lastHf.footerRight || '' },
-              fontName: lastHf.fontName || 'SimSun',
-              size: lastHf.size || 3.2,
-              color: lastHf.color || '#475569',
-            }
-          : { texts: hfTexts }),
-      });
+      const hfTexts = Array.from(new Set([
+        ...tplInfo.templatePages.filter((t) => t.role === 'header-footer').flatMap((t) => t.texts),
+        ...hfAnnotTexts,
+      ]));
+      let hfExtra;
+      if (lastHf) {
+        hfExtra = {
+          header: { left: lastHf.headerLeft || '', center: lastHf.headerCenter || '', right: lastHf.headerRight || '' },
+          footer: { left: lastHf.footerLeft || '', center: lastHf.footerCenter || '', right: lastHf.footerRight || '' },
+          fontName: lastHf.fontName || 'SimSun',
+          size: lastHf.size || 3.2,
+          color: lastHf.color || '#475569',
+        };
+      } else if (hfWpsParams) {
+        const pt = Number(hfWpsParams.FontSize);
+        hfExtra = {
+          header: {
+            left: parseWpsTextParam(hfWpsParams.headerleftstr),
+            center: parseWpsTextParam(hfWpsParams.headercenterstr),
+            right: parseWpsTextParam(hfWpsParams.headerrightstr),
+          },
+          footer: {
+            left: parseWpsTextParam(hfWpsParams.footerleftstr),
+            center: parseWpsTextParam(hfWpsParams.footercenterstr),
+            right: parseWpsTextParam(hfWpsParams.footerrightstr),
+          },
+          fontName: hfWpsParams.FontName || '宋体',
+          size: Number.isFinite(pt) && pt > 0 ? r2((pt / 72) * 25.4) : 3.2,
+        };
+      } else {
+        hfExtra = { texts: hfTexts };
+      }
+      headerFooter.push({ pages: hfPages, ...hfExtra });
     }
 
     const pageNumbers = [];
     if (pnPages.length) {
       pnPages.sort((a, b) => a - b);
-      const pnTexts = tplInfo.templatePages.filter((t) => t.role === 'page-number').flatMap((t) => t.texts).slice(0, 4);
-      pageNumbers.push({
-        pages: pnPages,
-        ...(lastPn
-          ? {
-              format: lastPn.format || 'page-n-of-total',
-              position: `${lastPn.vPos || 'bottom'}-${lastPn.hAlign || 'center'}`,
-              startNumber: lastPn.startNumber || 1,
-              skipFirst: Boolean(lastPn.skipFirst),
-              fontName: lastPn.fontName || 'SimSun',
-              size: lastPn.size || 3.2,
-              color: lastPn.color || '#475569',
-            }
-          : { samples: pnTexts }),
-      });
+      const pnTexts = Array.from(new Set([
+        ...tplInfo.templatePages.filter((t) => t.role === 'page-number').flatMap((t) => t.texts),
+        ...pnAnnotTexts,
+      ])).slice(0, 4);
+      let pnExtra;
+      if (lastPn) {
+        pnExtra = {
+          format: lastPn.format || 'page-n-of-total',
+          position: `${lastPn.vPos || 'bottom'}-${lastPn.hAlign || 'center'}`,
+          startNumber: lastPn.startNumber || 1,
+          skipFirst: Boolean(lastPn.skipFirst),
+          fontName: lastPn.fontName || 'SimSun',
+          size: lastPn.size || 3.2,
+          color: lastPn.color || '#475569',
+        };
+      } else if (pnWpsParams) {
+        let position = 'bottom-center';
+        let startNumber = 1;
+        for (const [k, v] of Object.entries(pnWpsParams)) {
+          const m = /^(header|footer)(left|center|right)str$/i.exec(k);
+          if (m && /PageNumber\|/i.test(String(v))) {
+            position = `${m[1].toLowerCase() === 'header' ? 'top' : 'bottom'}-${m[2].toLowerCase()}`;
+            const nm = /PageNumber\|\d+\|\d+\|(\d+)/i.exec(String(v));
+            if (nm) startNumber = Math.max(1, parseInt(nm[1], 10));
+          }
+        }
+        pnExtra = {
+          position,
+          startNumber,
+          fontName: pnWpsParams.FontName || '宋体',
+          samples: pnTexts,
+        };
+      } else {
+        pnExtra = { samples: pnTexts };
+      }
+      pageNumbers.push({ pages: pnPages, ...pnExtra });
     }
 
     // 3. 逐页收集段落（含 1-based 行号区间与非默认 flowMode）、图片、矢量图形与版心

@@ -2,6 +2,7 @@
 
 import { createBlankOfdBytes } from '../core/xml-patch.js';
 import { collectPageParagraphs } from '../text/model.js';
+import { filterFindHitsByScope, resolveActionScope } from './scope-resolver.js';
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -115,6 +116,8 @@ export const actionExecutorMethods = {
     let executed = 0;
     let failed = 0;
     let lastFocus = null;
+    // 事务化撤销基线：多步复合指令在批次完成后合并为单条撤销记录，按一次 Ctrl+Z 即可整批回退
+    const preHistCursor = (this.history && Array.isArray(this.history.stack) && list.length > 1) ? this.history.cursor : -1;
     const setFocus = (pageIndex, box = null) => {
       if (pageIndex == null || !Number.isFinite(Number(pageIndex))) return;
       lastFocus = { pageIndex: Number(pageIndex), box: box && typeof box === 'object' ? { ...box } : box };
@@ -190,19 +193,20 @@ export const actionExecutorMethods = {
         await this.setMode('edit');
       }
       if (type === 'replace_text') {
-        const findStr = act.find || act.oldText || act.from || act.target || '';
+        const findStr = act.find || act.oldText || act.from || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : '');
         const repStr = act.replace != null ? act.replace : (act.newText != null ? act.newText : (act.to != null ? act.to : ''));
         if (!findStr) {
           recordFail(type, 'replace_text 缺少 find 参数，跳过');
           continue;
         }
-        const res = await this.replaceAllMatches(String(findStr), String(repStr), { fuzzySpace: true });
+        const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+        const res = await this.replaceAllMatches(String(findStr), String(repStr), { fuzzySpace: true, ...scope });
         recordIdMap(res.idMap);
         if (res.replaced > 0) {
           if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
           recordOk(type, repStr === '' ? `已删除「${findStr}」（共 ${res.replaced} 处）` : `替换「${findStr}」→「${repStr}」（共 ${res.replaced} 处）`);
         } else {
-          recordFail(type, `未在页面找到「${findStr}」（未修改）`);
+          recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : '页面'}找到「${findStr}」（未修改）`);
         }
       } else if (type === 'style_text') {
         const findStr = String(act.find || act.text || act.target || '').trim();
@@ -217,9 +221,8 @@ export const actionExecutorMethods = {
         if (act.fontName || act.font) patch.fontName = String(act.fontName || act.font);
         const parsedSz = parseFontSizeMm(act.size != null ? act.size : act.fontSize, false);
         if (parsedSz != null) patch.size = parsedSz;
-        const pageIdx = act.page != null && Number(act.page) >= 1 ? clamp(Number(act.page) - 1, 0, this.session.pages.length - 1) : null;
-        const targetId = act.targetId || act.id ? resolveTargetId(act.targetId || act.id) : '';
-        const res = await this.styleTextMatches(findStr, patch, { pageIndex: pageIdx, targetId });
+        const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
+        const res = await this.styleTextMatches(findStr, patch, { pageIndex: scope.pageIndex, targetId: scope.targetId });
         recordIdMap(res.idMap);
         if (res.styled > 0) {
           if (res.firstHit) setFocus(res.firstHit.pageIndex, res.firstHit.box);
@@ -785,7 +788,7 @@ export const actionExecutorMethods = {
         logs.push(`已跳转至第 ${p + 1} 页`);
         executed++;
       } else if (type === 'annotate_text') {
-        const q = String(act.find || act.text || act.target || '').trim();
+        const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : '')).trim();
         const kind = ['highlight', 'underline', 'strikeout'].includes(act.kind) ? act.kind : 'highlight';
         const defaultColors = { highlight: '#ffdd00', underline: '#16a34a', strikeout: '#dc2626' };
         const color = act.color || defaultColors[kind];
@@ -793,11 +796,13 @@ export const actionExecutorMethods = {
           recordFail(type, 'annotate_text 缺少 text/find 参数，跳过');
           continue;
         }
+        const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
         await this.findText(q);
-        const hits = (this._findMatches || []).slice();
+        const rawHits = (this._findMatches || []).slice();
         this.clearFindHighlights();
+        const hits = filterFindHitsByScope(rawHits, scope);
         if (!hits.length) {
-          recordFail(type, `未在页面找到「${q}」（未添加批注）`);
+          recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : '页面'}找到「${q}」（未添加批注）`);
         } else {
           const touched = new Set();
           for (const m of hits) {
@@ -1188,16 +1193,18 @@ export const actionExecutorMethods = {
           logs.push(`宿主未配置导出回调（${fmtType}）`);
         }
       } else if (type === 'redact_text') {
-        const q = String(act.find || act.text || act.target || '').trim();
+        const q = String(act.find || act.text || (act.target && !/^#?\d+$/.test(String(act.target).trim()) ? act.target : '')).trim();
         if (!q) {
           recordFail(type, 'redact_text 缺少 find/text 参数，跳过');
           continue;
         }
+        const scope = resolveActionScope(act, { pageCount: this.session.pages.length, resolveTargetId });
         await this.findText(q);
-        const hits = (this._findMatches || []).slice();
+        const rawHits = (this._findMatches || []).slice();
         this.clearFindHighlights();
+        const hits = filterFindHitsByScope(rawHits, scope);
         if (!hits.length) {
-          recordFail(type, `未在页面找到「${q}」（未涂黑）`);
+          recordFail(type, `未在${scope.targetId ? `段落 #${scope.targetId}` : '页面'}找到「${q}」（未涂黑）`);
         } else {
           const fillColor = act.color || '#000000';
           const touched = new Set();
@@ -1405,6 +1412,14 @@ export const actionExecutorMethods = {
       } else {
         recordFail(type, `不支持的指令：${type}`);
       }
+    }
+
+    // 将多步复合指令期间产生的多条中间撤销快照压缩为单条原子快照（Ctrl+Z 一次整批回退）
+    if (executed > 0 && preHistCursor >= 0 && this.history && Array.isArray(this.history.stack) && this.history.cursor > preHistCursor + 1) {
+      const removeCount = this.history.cursor - preHistCursor - 1;
+      this.history.stack.splice(preHistCursor + 1, removeCount);
+      this.history.cursor = this.history.stack.length - 1;
+      this._emitState();
     }
 
     if (lastFocus) {

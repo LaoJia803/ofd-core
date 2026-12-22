@@ -122,6 +122,7 @@ export async function parseAnnotations(annotationsPath, zip, ctx) {
             objects: app.objects,
             blendMode: app.blendMode,
             linkUrl: url,
+            parameters: params,
             isAnnot: true,
           });
         }
@@ -137,6 +138,7 @@ export async function parseAnnotations(annotationsPath, zip, ctx) {
           annotType: subtype,
           objects: app.objects,
           blendMode: app.blendMode,
+          parameters: params,
           isAnnot: true,
         });
       }

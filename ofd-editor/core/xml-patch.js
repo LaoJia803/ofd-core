@@ -2,7 +2,7 @@
 // 维护原始 OFD ZIP + 脏文件表 + 删除文件表 + 全局递增 MaxUnitID。
 // 未被编辑的页面、字体、图片在导出时零拷贝透传，仅修改触碰过的 XML。
 
-import { buildAnnotXml, classifyAnnotation } from './annot.js';
+import { buildAnnotXml, buildPageHeaderFooterAnnotsXml, classifyAnnotation } from './annot.js';
 import { buildIncrementalZip } from './zip.js';
 import {
   fontNameToCss,
@@ -1201,8 +1201,9 @@ export class OfdDocumentSession {
         }
         if (subRects.length > 0) rects = subRects;
       }
-      // 尽量从首个子图元读取原颜色（便于改字/重排后重贴批注时保留原色）
+      // 尽量从首个子图元读取原颜色，并提取 TextObject 文本（供 WPS 页眉页脚/页码与 AI 上下文识别）
       let extractedColor = '';
+      let extractedText = '';
       if (Array.isArray(s.objects) && s.objects.length > 0) {
         const firstObj = s.objects[0];
         const rawCol = (firstObj && (firstObj.fillColor || firstObj.strokeColor)) || null;
@@ -1212,6 +1213,15 @@ export class OfdDocumentSession {
           const toHex = (v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0))).toString(16).padStart(2, '0');
           extractedColor = `#${toHex(rawCol.value[0])}${toHex(rawCol.value[1])}${toHex(rawCol.value[2])}`;
         }
+        const textParts = [];
+        for (const obj of s.objects) {
+          if (obj && Array.isArray(obj.textCodes)) {
+            for (const tc of obj.textCodes) {
+              if (tc && tc.text) textParts.push(String(tc.text));
+            }
+          }
+        }
+        extractedText = textParts.join('').trim();
       }
       list.push({
         id: String(s.id || ''),
@@ -1224,6 +1234,8 @@ export class OfdDocumentSession {
         subtypeLabel: cls.subtypeLabel,
         badgeStyle: cls.badgeStyle,
         color: extractedColor,
+        text: extractedText,
+        parameters: s.parameters || null,
         creator: s.creator || '',
         lastModDate: s.lastModDate || '',
         remark: s.remark || '',
@@ -1493,7 +1505,7 @@ export class OfdDocumentSession {
       if (docChanged) this.writeText(this.docPath, docXml);
     }
 
-    // 同步清理旧版伪水印注释（向后兼容）
+    // 同步清理 WPS / 数科协议（Subtype="PageHeaderFooter"）及旧版伪水印注释
     for (const a of this.getAnnotations()) {
       if (a.category === kind && (!targetPageSet || targetPageSet.has(a.pageIndex))) {
         if (await this.deleteAnnotation(a.pageIndex, a.id, a.annotPath)) {
@@ -1501,13 +1513,40 @@ export class OfdDocumentSession {
         }
       }
     }
+
+    // 兜底扫描目标页 Annotation.xml，处理连续写入/删除尚未重载 ofd.document.stamps 的内存脏态
+    const annotBlockRe = new RegExp(
+      `\\s*<((?:[a-zA-Z_][\\w.-]*:)?Annot)\\b([^>]*)>([\\s\\S]*?)</\\1>`,
+      'g',
+    );
+    for (let i = 0; i < this.pages.length; i++) {
+      if (targetPageSet && !targetPageSet.has(i)) continue;
+      const annotPath = await this._resolvePageAnnotPath(i, '');
+      if (!annotPath) continue;
+      const axml = await this.readText(annotPath);
+      if (!axml || !/PageHeaderFooter/i.test(axml)) continue;
+      let changed = false;
+      const nextAxml = axml.replace(annotBlockRe, (full, _tag, attrs, body) => {
+        if (!/\bSubtype=["']PageHeaderFooter["']/i.test(attrs)) return full;
+        const isPn = /PageNumber\|/i.test(body) || /Name=["']ofd_role["'][^>]*>\s*page-number\s*</i.test(body);
+        const blockKind = isPn ? 'page-number' : 'header-footer';
+        if (blockKind !== kind) return full;
+        changed = true;
+        return '';
+      });
+      if (changed) {
+        this.writeText(annotPath, nextAxml);
+        touchedPages.add(i);
+      }
+    }
     return touchedPages.size;
   }
 
   /**
-   * 按 GB/T 33190-2016 §7.5 & §7.7 标准模板页机制写入页眉页脚或页码：
-   * - 静态内容自动去重复用同一个 TemplatePage；
-   * - 动态内容（含页码/总页数变化）按内容自动分配独立 TemplatePage 并由目标页 Template 引用。
+   * 双向兼容模式写入页眉页脚或页码：
+   * - 清理目标页已有的 WPS/数科 Subtype="PageHeaderFooter" 注释及历史 TemplatePage（OFD_HeaderFooter / OFD_PageNumber）；
+   * - 按 WPS / 数科（Suwell OFD Reader）通用协议写入 Page_X/Annotation.xml（Type="Watermark" Subtype="PageHeaderFooter" + 完整 Parameters + 逐字 DeltaX），
+   *   使本编辑器与 WPS / 数科阅读器均可原生识别、编辑与删除页眉页脚及页码。
    */
   async setTemplateOverlay(kind, pageEntries, spec, replaceExisting = false) {
     if (replaceExisting) {
@@ -1515,46 +1554,26 @@ export class OfdDocumentSession {
     } else if (pageEntries.length) {
       await this.removeTemplateOverlay(kind, new Set(pageEntries.map((e) => e.pageIndex)));
     }
-    const tplName = this._templateOverlayName(kind);
-    const zOrder = kind === 'page-number' ? 'Foreground' : 'Background';
     const fontId = await this.ensureFont(spec.fontName || 'SimSun');
-    const docXml = await this.readText(this.docPath);
-    const p = detectPrefix(docXml);
-    const nsDecl = p ? `xmlns:${p.slice(0, -1)}="${OFD_NS}"` : `xmlns="${OFD_NS}"`;
-
-    // 相同内容且相同页面尺寸的页面共享同一个 TemplatePage（完全符合国标模板页复用语义）
-    const cache = new Map();
+    const pageRangeStr = pageEntries.map((e) => e.pageIndex).join(',');
+    const closeRe = new RegExp(`</${tagPattern('PageAnnot')}>`);
     const createdIds = [];
+
     for (const entry of pageEntries) {
       const box = entry.box || { x: 0, y: 0, w: 210, h: 297 };
       const items = entry.items || [];
       if (!items.length) continue;
-      const sig = `${fmt(box.w)}x${fmt(box.h)}|${JSON.stringify(items)}`;
-      let tplId = cache.get(sig);
-      if (!tplId) {
-        tplId = this.allocId();
-        const layerId = this.allocId();
-        const innerObjs = this._buildOverlayItemsXml(p, fontId, box, items, spec, tplName);
-        if (!innerObjs) continue;
-        const tplXml =
-          `<?xml version="1.0" encoding="UTF-8"?>\n` +
-          `<${p}Page ${nsDecl}>\n` +
-          `  <${p}Area>\n` +
-          `    <${p}PhysicalBox>0 0 ${fmt(box.w)} ${fmt(box.h)}</${p}PhysicalBox>\n` +
-          `  </${p}Area>\n` +
-          `  <${p}Content>\n` +
-          `    <${p}Layer ID="${layerId}" Type="${zOrder}">\n` +
-          `${innerObjs}\n` +
-          `    </${p}Layer>\n` +
-          `  </${p}Content>\n` +
-          `</${p}Page>\n`;
-        const relLoc = `Tpls/Tpl_${kind === 'page-number' ? 'PN' : 'HF'}_${tplId}/Content.xml`;
-        this.writeText(joinPath(this.docDir, relLoc), tplXml);
-        await this._insertTemplatePageInDoc(tplId, tplName, zOrder, relLoc);
-        cache.set(sig, tplId);
-        createdIds.push(tplId);
-      }
-      await this._attachTemplateToPage(entry.pageIndex, tplId, zOrder);
+      const { path, xml } = await this.ensurePageAnnotFile(entry.pageIndex);
+      const p = detectPrefix(xml);
+      const built = buildPageHeaderFooterAnnotsXml(p, () => this.allocId(), fontId, box, items, {
+        ...spec,
+        kind,
+        pageRangeStr,
+      });
+      if (!built.xml) continue;
+      const updated = xml.replace(closeRe, built.xml + '\n$&');
+      this.writeText(path, updated);
+      for (const id of built.ids) createdIds.push(id);
     }
     return createdIds;
   }

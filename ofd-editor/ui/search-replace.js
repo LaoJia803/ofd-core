@@ -304,16 +304,30 @@ export const searchReplaceMethods = {
     const matchCase = Boolean(opts.matchCase);
     const needle = matchCase ? q : q.toLowerCase();
     const rep = String(replacement);
+    const targetId = opts.targetId ? String(opts.targetId).replace(/^#/, '').trim() : '';
+    const targetPageIdx = opts.pageIndex != null ? clamp(Number(opts.pageIndex), 0, this.session.pages.length - 1) : null;
+    const targetParaIdx = opts.paraIndex != null && Number(opts.paraIndex) >= 1 ? Number(opts.paraIndex) - 1 : null;
     let replaced = 0;
     const touchedPages = new Set();
     const idMap = new Map();
     let firstHit = null;
 
-    for (let pi = 0; pi < this.session.pages.length; pi++) {
+    const pageIndices = targetPageIdx != null
+      ? [targetPageIdx]
+      : Array.from({ length: this.session.pages.length }, (_, i) => i);
+
+    for (const pi of pageIndices) {
       const parsed = await this._ensurePageParsed(pi);
       if (!parsed) continue;
-      const blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+      let blocks = collectPageParagraphs(parsed, this.ofd.document, this.options.paragraphMode, this._getIsolatedTextIds());
+      if (targetParaIdx != null) {
+        blocks = blocks
+          .slice()
+          .sort((a, b) => (Math.abs((a.box?.y || 0) - (b.box?.y || 0)) > 2 ? (a.box?.y || 0) - (b.box?.y || 0) : (a.box?.x || 0) - (b.box?.x || 0)));
+        blocks = blocks[targetParaIdx] ? [blocks[targetParaIdx]] : [];
+      }
       for (const blk of blocks) {
+        if (targetId && !(blk.ids || []).map(String).includes(targetId)) continue;
         let blkChanged = false;
         let blkCrossReflow = false;
         for (let li = 0; li < blk.lines.length; li++) {

@@ -194,7 +194,37 @@ export const overlayMethods = {
   },
 
   getLastHeaderFooterConfig() {
-    return this._lastHeaderFooterConfig ? { ...this._lastHeaderFooterConfig } : null;
+    if (this._lastHeaderFooterConfig) return { ...this._lastHeaderFooterConfig };
+    // 若当前文档由 WPS/数科写入页眉页脚，直接从 PageHeaderFooter 参数反解析回填表单
+    if (!this.session) return null;
+    const hf = this.session.getAnnotations().find(
+      (a) => a.category === 'header-footer' && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k)),
+    );
+    if (!hf) return null;
+    const pm = hf.parameters;
+    const stripWpsText = (v) => {
+      const s = String(v || '').trim();
+      const m = /^Text\|([\s\S]*?)~?$/i.exec(s);
+      return m ? m[1] : s.replace(/~$/, '');
+    };
+    const pt = Number(pm.FontSize);
+    return {
+      headerLeft: stripWpsText(pm.headerleftstr),
+      headerCenter: stripWpsText(pm.headercenterstr),
+      headerRight: stripWpsText(pm.headerrightstr),
+      footerLeft: stripWpsText(pm.footerleftstr),
+      footerCenter: stripWpsText(pm.footercenterstr),
+      footerRight: stripWpsText(pm.footerrightstr),
+      fontName: pm.FontName || 'SimSun',
+      size: Number.isFinite(pt) && pt > 0 ? Number(((pt / 72) * 25.4).toFixed(2)) : 3.2,
+      color: hf.color || '#475569',
+      marginTop: Number.isFinite(Number(pm.topmargin)) ? Number(Number(pm.topmargin).toFixed(1)) : 12,
+      marginBottom: Number.isFinite(Number(pm.bottommargin)) ? Number(Number(pm.bottommargin).toFixed(1)) : 12,
+      marginLeft: Number.isFinite(Number(pm.leftmargin)) ? Number(Number(pm.leftmargin).toFixed(1)) : 20,
+      marginRight: Number.isFinite(Number(pm.rightmargin)) ? Number(Number(pm.rightmargin).toFixed(1)) : 20,
+      scope: 'all',
+      pages: '',
+    };
   },
 
   hasHeaderFooter() {
@@ -205,7 +235,7 @@ export const overlayMethods = {
   },
 
   /**
-   * 添加或更新页眉页脚：按 GB/T 33190-2016 §7.5 & §7.7 标准模板页（TemplatePage）写入
+   * 添加或更新页眉页脚：双向兼容模式（写入 WPS/数科可识别的 Subtype="PageHeaderFooter" 注释，并自动清理历史 TemplatePage）
    * 支持页眉左/中/右、页脚左/中/右、字体属性、上下左右页边距、页面范围
    */
   async addHeaderFooter(opts = {}, replaceExisting = false) {
@@ -260,12 +290,12 @@ export const overlayMethods = {
       const slot = this.pageSlots[pi];
       const pb = (slot && slot.box) || { w: 210, h: 297 };
       const items = [
-        { vPos: 'top', hAlign: 'left', text: fmtVars(cfg.headerLeft, pi) },
-        { vPos: 'top', hAlign: 'center', text: fmtVars(cfg.headerCenter, pi) },
-        { vPos: 'top', hAlign: 'right', text: fmtVars(cfg.headerRight, pi) },
-        { vPos: 'bottom', hAlign: 'left', text: fmtVars(cfg.footerLeft, pi) },
-        { vPos: 'bottom', hAlign: 'center', text: fmtVars(cfg.footerCenter, pi) },
-        { vPos: 'bottom', hAlign: 'right', text: fmtVars(cfg.footerRight, pi) },
+        { vPos: 'top', hAlign: 'left', text: fmtVars(cfg.headerLeft, pi), rawText: cfg.headerLeft },
+        { vPos: 'top', hAlign: 'center', text: fmtVars(cfg.headerCenter, pi), rawText: cfg.headerCenter },
+        { vPos: 'top', hAlign: 'right', text: fmtVars(cfg.headerRight, pi), rawText: cfg.headerRight },
+        { vPos: 'bottom', hAlign: 'left', text: fmtVars(cfg.footerLeft, pi), rawText: cfg.footerLeft },
+        { vPos: 'bottom', hAlign: 'center', text: fmtVars(cfg.footerCenter, pi), rawText: cfg.footerCenter },
+        { vPos: 'bottom', hAlign: 'right', text: fmtVars(cfg.footerRight, pi), rawText: cfg.footerRight },
       ].filter((it) => it.text);
       if (items.length) {
         pageEntries.push({
@@ -336,7 +366,43 @@ export const overlayMethods = {
   },
 
   getLastPageNumberConfig() {
-    return this._lastPageNumberConfig ? { ...this._lastPageNumberConfig } : null;
+    if (this._lastPageNumberConfig) return { ...this._lastPageNumberConfig };
+    // 若当前文档由 WPS/数科写入页码，直接从 PageHeaderFooter 参数反解析回填表单
+    if (!this.session) return null;
+    const pn = this.session.getAnnotations().find(
+      (a) => a.category === 'page-number' && a.parameters && Object.keys(a.parameters).some((k) => /^(header|footer)(left|center|right)str$/i.test(k)),
+    );
+    if (!pn) return null;
+    const pm = pn.parameters;
+    let vPos = 'bottom';
+    let hAlign = 'center';
+    let startNumber = 1;
+    for (const [k, v] of Object.entries(pm)) {
+      const m = /^(header|footer)(left|center|right)str$/i.exec(k);
+      if (m && /PageNumber\|/i.test(String(v))) {
+        vPos = m[1].toLowerCase() === 'header' ? 'top' : 'bottom';
+        hAlign = m[2].toLowerCase();
+        const nm = /PageNumber\|\d+\|\d+\|(\d+)/i.exec(String(v));
+        if (nm) startNumber = Math.max(1, parseInt(nm[1], 10));
+      }
+    }
+    const pt = Number(pm.FontSize);
+    return {
+      format: /^\d+$/.test(pn.text || '') ? '1' : 'page-n-of-total',
+      startNumber,
+      skipFirst: false,
+      vPos,
+      hAlign,
+      fontName: pm.FontName || 'SimSun',
+      size: Number.isFinite(pt) && pt > 0 ? Number(((pt / 72) * 25.4).toFixed(2)) : 3.2,
+      color: pn.color || '#475569',
+      marginTop: Number.isFinite(Number(pm.topmargin)) ? Number(Number(pm.topmargin).toFixed(1)) : 12,
+      marginBottom: Number.isFinite(Number(pm.bottommargin)) ? Number(Number(pm.bottommargin).toFixed(1)) : 12,
+      marginLeft: Number.isFinite(Number(pm.leftmargin)) ? Number(Number(pm.leftmargin).toFixed(1)) : 20,
+      marginRight: Number.isFinite(Number(pm.rightmargin)) ? Number(Number(pm.rightmargin).toFixed(1)) : 20,
+      scope: 'all',
+      pages: '',
+    };
   },
 
   hasPageNumbers() {
@@ -347,7 +413,7 @@ export const overlayMethods = {
   },
 
   /**
-   * 添加或更新页码：按 GB/T 33190-2016 §7.5 & §7.7 标准模板页（TemplatePage）写入
+   * 添加或更新页码：双向兼容模式（写入 WPS/数科可识别的 Subtype="PageHeaderFooter" + PageNumber| 参数，并自动清理历史 TemplatePage）
    * 支持格式、起始页码、首页不显示、顶部/底部、左/中/右、字体属性、页边距与页面范围
    */
   async addPageNumbers(opts = {}, replaceExisting = false) {
@@ -427,6 +493,10 @@ export const overlayMethods = {
         marginBottom: cfg.marginBottom,
         marginLeft: cfg.marginLeft,
         marginRight: cfg.marginRight,
+        startNumber: cfg.startNumber,
+        format: cfg.format,
+        vPos: cfg.vPos,
+        hAlign: cfg.hAlign,
       },
       replaceExisting,
     );

@@ -109,6 +109,27 @@ export function parseDeterministicCommand(rawPrompt, docCtx = null) {
   const q = String(rawPrompt || '').trim();
   if (!q || isOpenEndedWriting(q)) return null;
 
+  // 优先处理带段落引用标签的单段精准替换：如 "在[第1页·第5段(段落id:21)]文字中，将格式替换成图像"
+  const scopedRefM = q.match(/\[第(\d+)页·第(\d+)段\(段落id:(\d+)\)\]/);
+  if (scopedRefM) {
+    const restAfterRef = q.slice(scopedRefM.index + scopedRefM[0].length).replace(/^(?:的?(?:文字|内容)?(?:中|里)?)[，,：:\s]*/, '').trim();
+    const scopedRepM = restAfterRef.match(/^(?:请|帮我)?(?:把|将)\s*[「『“"']?([^「『“"'」』”']+?)[」』”"']?\s*(?:替换为|替换成|改为|改成|换成)\s*[「『“"']?([^「『“"'」』”']*?)[」』”"']?[。！!]?$/);
+    if (scopedRepM && scopedRepM[1].trim()) {
+      return {
+        mode: 'actions',
+        reply: `已将第 ${scopedRefM[1]} 页第 ${scopedRefM[2]} 段中的「${scopedRepM[1].trim()}」替换为「${scopedRepM[2].trim()}」。`,
+        actions: [{
+          action: 'replace_text',
+          target: scopedRefM[3],
+          page: Number(scopedRefM[1]),
+          find: scopedRepM[1].trim(),
+          replace: scopedRepM[2].trim(),
+        }],
+        deterministic: true,
+      };
+    }
+  }
+
   // 若包含多子句复合指令（且非版记/红头/换字等自带逗号的单项指令），尝试按子句全确定性拆解
   if (
     hasCompoundConnector(q) &&

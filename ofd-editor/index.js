@@ -7,6 +7,8 @@ import {
   sanitizeAgentActions,
   sanitizeGenerateSchema,
 } from './agent/ofd-agent.js';
+import { filterFindHitsByScope, resolveActionScope } from './agent/scope-resolver.js';
+import { AGENT_TOOLS_SCHEMA, expandToolCallsToActions } from './agent/tools-schema.js';
 import { HistoryManager } from './core/history.js';
 import { createBlankOfdBytes, OfdDocumentSession } from './core/xml-patch.js';
 import { buildIncrementalZip } from './core/zip.js';
@@ -42,6 +44,10 @@ const OFDEditor = {
   parseDeterministicCommand,
   sanitizeAgentActions,
   sanitizeGenerateSchema,
+  resolveActionScope,
+  filterFindHitsByScope,
+  AGENT_TOOLS_SCHEMA,
+  expandToolCallsToActions,
   OfdEditor,
   SvgTextEditor,
   TextBoxEditor,

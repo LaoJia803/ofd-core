@@ -33,6 +33,7 @@ const SUBTYPE_LABELS = {
   stamp: '业务图章',
   watermark: '水印',
   headerfooter: '页眉页脚',
+  pageheaderfooter: '页眉页脚',
   pagenumber: '页码',
   link: '超链接',
 };
@@ -53,9 +54,18 @@ export function classifyAnnotation(raw) {
   const subtype = String((raw && (raw.subtype || raw.annotType)) || type).trim();
   const tLow = type.toLowerCase();
   const sLow = subtype.toLowerCase();
+  const params = (raw && raw.parameters && typeof raw.parameters === 'object') ? raw.parameters : null;
 
   let category = 'path';
-  if (sLow === 'headerfooter') {
+  if (sLow === 'pageheaderfooter') {
+    // 双向兼容 WPS / 数科（Suwell）页眉页脚与页码协议：
+    // 两者均使用 Type="Watermark" Subtype="PageHeaderFooter"，通过 Parameters 中是否含 PageNumber| 或 ofd_role 区分
+    const paramVals = params ? Object.values(params).map((v) => String(v || '')) : [];
+    const isPageNum =
+      (params && String(params.ofd_role || '').toLowerCase() === 'page-number') ||
+      paramVals.some((v) => /PageNumber\|/i.test(v));
+    category = isPageNum ? 'page-number' : 'header-footer';
+  } else if (sLow === 'headerfooter') {
     category = 'header-footer';
   } else if (sLow === 'pagenumber') {
     category = 'page-number';
@@ -77,7 +87,12 @@ export function classifyAnnotation(raw) {
       : category === 'page-number'
         ? { key: 'page-number', label: '页码' }
         : ANNOT_CATEGORIES.find((c) => c.key === category) || ANNOT_CATEGORIES[2];
-  const subtypeLabel = SUBTYPE_LABELS[sLow] || subtype || categoryObj.label;
+  const subtypeLabel =
+    category === 'page-number'
+      ? '页码'
+      : category === 'header-footer'
+        ? '页眉页脚'
+        : SUBTYPE_LABELS[sLow] || subtype || categoryObj.label;
   return {
     category,
     categoryLabel: categoryObj.label,
@@ -362,12 +377,176 @@ export function buildAnnotXml(prefix, allocId, spec, fontId) {
     }
   }
 
+  const paramsXml = kind === 'watermark'
+    ? `\n    <${p}Parameters>\n      <${p}Parameter Name="sw_printable">true</${p}Parameter>\n    </${p}Parameters>`
+    : '';
+
   const xml =
-    `  <${p}Annot ID="${annotId}" Type="${type}" Subtype="${subtype}" Creator="${escapeXml(creator)}" LastModDate="${modDate}">${remark}\n` +
+    `  <${p}Annot ID="${annotId}" Type="${type}" Subtype="${subtype}" Creator="${escapeXml(creator)}" LastModDate="${modDate}">${remark}${paramsXml}\n` +
     `    <${p}Appearance Boundary="${fmt(box.x)} ${fmt(box.y)} ${fmt(box.w)} ${fmt(box.h)}">\n` +
     `${innerObjs}\n` +
     `    </${p}Appearance>\n` +
     `  </${p}Annot>`;
 
   return { id: annotId, type, subtype, xml, box };
+}
+
+const FONT_TO_CN_NAME = {
+  simsun: '宋体',
+  songti: '宋体',
+  nsimsun: '新宋体',
+  simhei: '黑体',
+  heiti: '黑体',
+  kaiti: '楷体',
+  kaiti_gb2312: '楷体_GB2312',
+  fangsong: '仿宋',
+  fangsong_gb2312: '仿宋_GB2312',
+  'microsoft yahei': '微软雅黑',
+  yahei: '微软雅黑',
+  stzhongsong: '华文中宋',
+  fzxbsjw: '方正小标宋简体',
+};
+
+function toWpsFontName(name) {
+  const raw = String(name || 'SimSun').trim();
+  return FONT_TO_CN_NAME[raw.toLowerCase()] || raw;
+}
+
+function slotParamName(vPos, hAlign) {
+  const v = vPos === 'bottom' ? 'footer' : 'header';
+  const h = hAlign === 'left' || hAlign === 'right' ? hAlign : 'center';
+  return `${v}${h}str`;
+}
+
+/**
+ * 构造双向兼容 WPS / 数科（Suwell OFD Reader）的页眉页脚 / 页码 Annot XML 列表：
+ * - 使用 Type="Watermark" Subtype="PageHeaderFooter" 写入 Page_X/Annotation.xml
+ * - 首栏携带完整 <ofd:Parameters>（sw_printable / header*str / footer*str / FontName / FontSize(pt) / 四边距(mm) / pagerange / start / end）
+ * - 页码同时写入 PageNumber|0|0|{startNum}~ 与 ofd_role="page-number"，便于 WPS 与本编辑器双方准确识别
+ * - 每个 TextCode 携带逐字 DeltaX，防止 WPS 等阅读器叠字
+ */
+export function buildPageHeaderFooterAnnotsXml(prefix, allocId, fontId, box, items, spec = {}) {
+  const p = prefix;
+  const kind = spec.kind === 'page-number' ? 'page-number' : 'header-footer';
+  const creator = spec.creator || 'ofd-editor';
+  const modDate = nowOfdDate();
+  const size = Number(spec.size) > 0 ? Number(spec.size) : 3.2;
+  const sizePt = Number(((size / 25.4) * 72).toFixed(2)).toFixed(6);
+  const cnFontName = toWpsFontName(spec.fontName || 'SimSun');
+  const rgb = hexToRgbSpace(spec.color || '#475569');
+  const bold = Boolean(spec.bold);
+  const italic = Boolean(spec.italic);
+  const underline = Boolean(spec.underline);
+  const weightAttr = bold ? ' Weight="700"' : '';
+  const italicAttr = italic ? ' Italic="true"' : '';
+  const mTop = Number.isFinite(Number(spec.marginTop)) ? Math.max(2, Number(spec.marginTop)) : 12;
+  const mBottom = Number.isFinite(Number(spec.marginBottom)) ? Math.max(2, Number(spec.marginBottom)) : 12;
+  const mLeft = Number.isFinite(Number(spec.marginLeft)) ? Math.max(2, Number(spec.marginLeft)) : 20;
+  const mRight = Number.isFinite(Number(spec.marginRight)) ? Math.max(2, Number(spec.marginRight)) : 20;
+  const contentW = Math.max(10, box.w - mLeft - mRight);
+  const pageRangeStr = String(spec.pageRangeStr != null ? spec.pageRangeStr : '0');
+  const startNum = Number.isFinite(Number(spec.startNumber)) ? Math.max(1, Math.round(Number(spec.startNumber))) : 1;
+
+  const charAdv = (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code > 127) return size;
+    if (ch === ' ') return size * 0.34;
+    if ('ilI1|.,:;!\'/'.includes(ch)) return size * 0.36;
+    if ('MW'.includes(ch)) return size * 0.78;
+    if (code >= 65 && code <= 90) return size * 0.62;
+    return size * 0.54;
+  };
+
+  const validItems = (items || []).filter((it) => it && String(it.text || '').trim());
+  if (!validItems.length) return { ids: [], xml: '' };
+
+  // 首栏携带完整 Parameters，供 WPS/数科及本编辑器回读完整配置
+  const fullParams = [
+    `      <${p}Parameter Name="sw_printable">true</${p}Parameter>`,
+  ];
+  if (kind === 'page-number') {
+    fullParams.push(`      <${p}Parameter Name="ofd_role">page-number</${p}Parameter>`);
+    const it0 = validItems[0];
+    fullParams.push(
+      `      <${p}Parameter Name="${slotParamName(it0.vPos, it0.hAlign)}">PageNumber|0|0|${startNum}~</${p}Parameter>`,
+    );
+  } else {
+    for (const it of validItems) {
+      const paramText = String(it.rawText != null ? it.rawText : it.text).trim();
+      fullParams.push(
+        `      <${p}Parameter Name="${slotParamName(it.vPos, it.hAlign)}">Text|${escapeXml(paramText)}~</${p}Parameter>`,
+      );
+    }
+  }
+  fullParams.push(
+    `      <${p}Parameter Name="FontName">${escapeXml(cnFontName)}</${p}Parameter>`,
+    `      <${p}Parameter Name="FontSize">${sizePt}</${p}Parameter>`,
+    `      <${p}Parameter Name="topmargin">${mTop.toFixed(6)}</${p}Parameter>`,
+    `      <${p}Parameter Name="bottommargin">${mBottom.toFixed(6)}</${p}Parameter>`,
+    `      <${p}Parameter Name="leftmargin">${mLeft.toFixed(6)}</${p}Parameter>`,
+    `      <${p}Parameter Name="rightmargin">${mRight.toFixed(6)}</${p}Parameter>`,
+    `      <${p}Parameter Name="pagerange">${escapeXml(pageRangeStr)}</${p}Parameter>`,
+    `      <${p}Parameter Name="start">-1</${p}Parameter>`,
+    `      <${p}Parameter Name="end">-1</${p}Parameter>`,
+  );
+
+  const ids = [];
+  const xmlList = [];
+
+  for (let idx = 0; idx < validItems.length; idx++) {
+    const it = validItems[idx];
+    const text = String(it.text).trim();
+    const chars = Array.from(text);
+    const widths = chars.map(charAdv);
+    const totalW = Math.max(size * 0.8, widths.reduce((a, b) => a + b, 0));
+    const dxAttr = widths.length > 1
+      ? ` DeltaX="${widths.slice(0, -1).map((w) => fmt(w)).join(' ')}"`
+      : '';
+    const wEst = Math.min(contentW, totalW);
+    const hBox = Math.max(size * 1.4, 4.5);
+    const yTop = it.vPos === 'bottom'
+      ? Math.max(2, box.h - mBottom - hBox)
+      : Math.min(box.h - hBox - 2, mTop);
+    let xLeft = mLeft;
+    if (it.hAlign === 'center') xLeft = mLeft + Math.max(0, (contentW - wEst) / 2);
+    else if (it.hAlign === 'right') xLeft = Math.max(mLeft, box.w - mRight - wEst);
+    const boxW = Math.max(wEst, totalW) + size * 0.6;
+
+    const annotId = allocId();
+    const tid = allocId();
+    ids.push(annotId);
+
+    const innerParts = [
+      `      <${p}TextObject BlendMode="Normal" ID="${tid}" Boundary="0 0 ${fmt(boxW)} ${fmt(hBox)}" Font="${fontId}" Size="${fmt(size)}"${weightAttr}${italicAttr}>\n` +
+      `        <${p}FillColor Value="${rgb}"/>\n` +
+      `        <${p}TextCode X="0" Y="${fmt(size * 0.88)}"${dxAttr}>${escapeXml(text)}</${p}TextCode>\n` +
+      `      </${p}TextObject>`,
+    ];
+    if (underline) {
+      const uid = allocId();
+      const lw = Math.max(0.22, size * 0.065);
+      const uy = size * 1.06;
+      innerParts.push(
+        `      <${p}PathObject ID="${uid}" Boundary="0 ${fmt(uy)} ${fmt(wEst)} ${fmt(lw * 2)}" Stroke="true" Fill="false" LineWidth="${fmt(lw)}">\n` +
+        `        <${p}StrokeColor Value="${rgb}"/>\n` +
+        `        <${p}AbbreviatedData>M 0 ${fmt(lw)} L ${fmt(wEst)} ${fmt(lw)}</${p}AbbreviatedData>\n` +
+        `      </${p}PathObject>`,
+      );
+    }
+
+    const paramsBlock = idx === 0
+      ? `    <${p}Parameters>\n${fullParams.join('\n')}\n    </${p}Parameters>`
+      : `    <${p}Parameters>\n      <${p}Parameter Name="sw_printable">true</${p}Parameter>\n    </${p}Parameters>`;
+
+    xmlList.push(
+      `  <${p}Annot ID="${annotId}" Type="Watermark" Subtype="PageHeaderFooter" Creator="${escapeXml(creator)}" LastModDate="${modDate}">\n` +
+      `${paramsBlock}\n` +
+      `    <${p}Appearance Boundary="${fmt(xLeft)} ${fmt(yTop)} ${fmt(boxW)} ${fmt(hBox)}">\n` +
+      `${innerParts.join('\n')}\n` +
+      `    </${p}Appearance>\n` +
+      `  </${p}Annot>`,
+    );
+  }
+
+  return { ids, xml: xmlList.join('\n') };
 }
